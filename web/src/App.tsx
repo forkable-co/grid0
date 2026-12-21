@@ -225,27 +225,45 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   const gridRef = useRef<HTMLDivElement>(null);
   // Set when an edit is abandoned (Escape) so the blur it triggers doesn't commit.
   const cancelEdit = useRef(false);
+  // Which sheet the grid views/edits, and the workbook's sheet list (for the tabs).
+  const [activeSheet, setActiveSheet] = useState(0);
+  const [sheets, setSheets] = useState<{ name: string }[]>([]);
+  // The formula bar's text: the selected cell's raw input (formula or literal).
+  const [fbValue, setFbValue] = useState("");
 
   const selRef = `${colLabel(sel.c)}${sel.r + 1}`;
 
   const load = useCallback(async () => {
     try {
-      setGrid(await api.readGrid(workbook.id, 0, VIEW_RANGE));
+      setGrid(await api.readGrid(workbook.id, activeSheet, VIEW_RANGE));
     } catch (e) {
       onError(String(e));
     }
-  }, [workbook.id, onError]);
+  }, [workbook.id, activeSheet, onError]);
 
   const loadCell = useCallback(
     async (ref: string) => {
       try {
-        setCellInfo(await api.cellInfo(workbook.id, 0, ref));
+        setCellInfo(await api.cellInfo(workbook.id, activeSheet, ref));
       } catch {
         setCellInfo(null);
       }
     },
-    [workbook.id],
+    [workbook.id, activeSheet],
   );
+
+  // The workbook's sheet list drives the tabs; reload after a structural change.
+  // Returns the engine's active sheet index so callers can keep the view in step
+  // (inserting a sheet, say, makes the new one active server-side).
+  const loadSheets = useCallback(async (): Promise<number | null> => {
+    try {
+      const d = await api.inspect(workbook.id);
+      setSheets(d.sheets);
+      return typeof d.activeSheet === "number" ? d.activeSheet : null;
+    } catch {
+      return null; // keep the last known tabs if inspect fails
+    }
+  }, [workbook.id]);
 
   // The live engine catalog decides which ribbon buttons are enabled; reload it
   // after a change since enablement is state-dependent (e.g. Unhide, Unmerge).
@@ -258,14 +276,29 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     }
   }, [workbook.id]);
 
+  // Workbook identity (or an external version bump): reset to the first sheet and
+  // reload the workbook-wide bits (catalog, sheet list).
   useEffect(() => {
     setVersion(workbook.version);
+    setActiveSheet(0);
+    loadCatalog();
+    loadSheets();
+  }, [workbook.id, workbook.version, loadCatalog, loadSheets]);
+
+  // (Re)load the grid whenever the viewed sheet changes (and on mount).
+  useEffect(() => {
     setSel({ r: 0, c: 0 });
+    setEditing(null);
     setStatus(null);
     load();
     loadCell("A1");
-    loadCatalog();
-  }, [workbook.id, workbook.version, load, loadCell, loadCatalog]);
+  }, [workbook.id, activeSheet, load, loadCell]);
+
+  // Keep the formula bar showing the selected cell's raw input — but not while an
+  // in-grid edit is open (that input owns the draft then).
+  useEffect(() => {
+    if (!editing) setFbValue(cellStr(grid?.inputs?.[sel.r]?.[sel.c]));
+  }, [sel, grid, editing]);
 
   function select(r: number, c: number) {
     setSel({ r, c });
@@ -288,7 +321,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     if (value === prev) return; // no change
     setBusy(true);
     try {
-      const v = await api.setCell(workbook.id, 0, ref, value, version);
+      const v = await api.setCell(workbook.id, activeSheet, ref, value, version);
       setVersion(v);
       await load();
       await loadCell(ref);
@@ -297,6 +330,31 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     } finally {
       setBusy(false);
     }
+  }
+
+  // Switch the viewed/edited sheet. Reads and edits use the explicit index, but we
+  // also activate it in the engine (persisted) so ribbon commands — which act on
+  // the active sheet — target the sheet the user is looking at.
+  async function switchSheet(idx: number) {
+    if (idx === activeSheet || busy) return;
+    try {
+      const { version: v } = await api.runEngine(
+        workbook.id,
+        "sheet.activate",
+        { sheet: idx },
+        version,
+      );
+      setVersion(v);
+    } catch {
+      /* reads/edits still use the explicit index below */
+    }
+    setActiveSheet(idx); // triggers the reload effect
+  }
+
+  // Commit the formula bar's text to the selected cell, then return focus to the grid.
+  function commitFormulaBar() {
+    writeCell(sel.r, sel.c, fbValue);
+    gridRef.current?.focus();
   }
 
   // The single commit path: the editor's onBlur. Enter/Tab/click-away all blur the
@@ -355,9 +413,16 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
       setVersion(v);
       if (outcome.changed) {
         onError("");
-        await load();
-        await loadCell(selRef);
         await loadCatalog();
+        const active = await loadSheets(); // may have added/removed/renamed a sheet
+        if (active !== null && active !== activeSheet) {
+          // A sheet op changed which sheet is active (e.g. insert) — follow it; the
+          // effect keyed on activeSheet reloads the grid and selection.
+          setActiveSheet(active);
+        } else {
+          await load();
+          await loadCell(selRef);
+        }
       } else if (!outcome.ok) {
         setStatus(`${command}: ${outcome.message ?? "could not run here"}`);
       } else if (outcome.ui.some((u) => u.startsWith("dialog"))) {
@@ -390,6 +455,26 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
           {grid?.sheet ?? "…"} · {VIEW_RANGE} {busy && "· saving…"}
         </span>
         {status && <span className="ribbon-status" title={status}>{status}</span>}
+      </div>
+      <div className="formulabar">
+        <span className="namebox" title="Selected cell">{selRef}</span>
+        <span className="fxmark">fx</span>
+        <input
+          className="fx"
+          value={fbValue}
+          placeholder="value or =formula"
+          onChange={(e) => setFbValue(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitFormulaBar();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              setFbValue(cellStr(grid?.inputs?.[sel.r]?.[sel.c]));
+              gridRef.current?.focus();
+            }
+          }}
+        />
       </div>
       <div className="gridscroll" ref={gridRef} tabIndex={0} onKeyDown={onGridKeyDown}>
         <table className="sheet">
@@ -445,6 +530,20 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
             ))}
           </tbody>
         </table>
+      </div>
+      <div className="sheettabs" role="tablist">
+        {sheets.map((s, i) => (
+          <button
+            key={`${i}:${s.name}`}
+            role="tab"
+            aria-selected={i === activeSheet}
+            className={`sheettab${i === activeSheet ? " active" : ""}`}
+            onClick={() => switchSheet(i)}
+            title={s.name}
+          >
+            {s.name}
+          </button>
+        ))}
       </div>
     </div>
   );
