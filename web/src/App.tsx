@@ -230,6 +230,9 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   const [sheets, setSheets] = useState<{ name: string }[]>([]);
   // The formula bar's text: the selected cell's raw input (formula or literal).
   const [fbValue, setFbValue] = useState("");
+  // Which tab is being renamed inline, and the draft name.
+  const [renaming, setRenaming] = useState<number | null>(null);
+  const [renameValue, setRenameValue] = useState("");
 
   const selRef = `${colLabel(sel.c)}${sel.r + 1}`;
 
@@ -349,6 +352,28 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
       /* reads/edits still use the explicit index below */
     }
     setActiveSheet(idx); // triggers the reload effect
+  }
+
+  // Add a sheet (the engine makes it active; runCommand follows it) and clear the
+  // "no change" status the honest-outcome path would otherwise leave.
+  async function addSheet() {
+    await runCommand("home.insertSheet", {});
+    setStatus(null);
+  }
+
+  // Begin renaming a tab inline (double-click).
+  function startRename(idx: number) {
+    setRenaming(idx);
+    setRenameValue(sheets[idx]?.name ?? "");
+  }
+
+  // Commit an inline tab rename. No-op (just closes) if blank or unchanged.
+  async function commitRename(idx: number) {
+    const name = renameValue.trim();
+    setRenaming(null);
+    if (!name || name === sheets[idx]?.name) return;
+    await runCommand("sheet.rename", { sheet: idx, name });
+    setStatus(null);
   }
 
   // Commit the formula bar's text to the selected cell, then return focus to the grid.
@@ -532,18 +557,48 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
         </table>
       </div>
       <div className="sheettabs" role="tablist">
-        {sheets.map((s, i) => (
-          <button
-            key={`${i}:${s.name}`}
-            role="tab"
-            aria-selected={i === activeSheet}
-            className={`sheettab${i === activeSheet ? " active" : ""}`}
-            onClick={() => switchSheet(i)}
-            title={s.name}
-          >
-            {s.name}
-          </button>
-        ))}
+        {sheets.map((s, i) =>
+          renaming === i ? (
+            <input
+              key={`edit:${i}`}
+              className="sheettab-rename"
+              autoFocus
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              onBlur={() => commitRename(i)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setRenaming(null);
+                }
+              }}
+            />
+          ) : (
+            <button
+              key={`${i}:${s.name}`}
+              role="tab"
+              aria-selected={i === activeSheet}
+              className={`sheettab${i === activeSheet ? " active" : ""}`}
+              onClick={() => switchSheet(i)}
+              onDoubleClick={() => startRename(i)}
+              title={`${s.name} — double-click to rename`}
+            >
+              {s.name}
+            </button>
+          ),
+        )}
+        <button
+          className="sheettab-add"
+          onClick={addSheet}
+          disabled={busy}
+          title="Add sheet"
+          aria-label="Add sheet"
+        >
+          +
+        </button>
       </div>
     </div>
   );
