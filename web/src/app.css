@@ -235,6 +235,11 @@ table.sheet th.selhdr { background: #dfeee8; color: var(--accent); }
   white-space: nowrap;
 }
 .ribbon-menu-item:hover { background: #eef6f2; }
+.ribbon-menu.menu-right { left: auto; right: 0; }
+/* A full-viewport catcher so a click outside the open menu closes it. */
+.menu-backdrop { position: fixed; inset: 0; z-index: 40; }
+.download-btn { border: 1px solid var(--line); border-radius: 6px; padding: 0.25rem 0.6rem; background: var(--panel); color: var(--text); font: inherit; font-size: 0.85rem; cursor: pointer; }
+.download-btn:hover { background: #eef6f2; }
 .ribbon-swatches {
   flex-direction: row;
   flex-wrap: wrap;
