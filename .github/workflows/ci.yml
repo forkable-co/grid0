@@ -23,6 +23,10 @@ on:
 
 permissions:
   contents: read
+  # paths-filter queries the PR's changed files via the API on pull_request
+  # events, which needs pull-requests: read (private-repo tokens don't get it by
+  # default).
+  pull-requests: read
 
 jobs:
   changes:
