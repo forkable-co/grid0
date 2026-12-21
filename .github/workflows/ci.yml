@@ -20,6 +20,9 @@ on:
   push:
     branches: [main]
   pull_request:
+    # ready_for_review is added so marking a draft "ready" triggers the CI that
+    # the draft gate below skipped while it was a draft.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -58,9 +61,12 @@ jobs:
               - 'web/**'
               - '.github/workflows/ci.yml'
 
+  # The heavy tiers skip draft PRs (saving runs on work-in-progress), but still
+  # run on pushes to main and on non-draft PRs. `ready_for_review` (above) makes
+  # them run when a draft is marked ready.
   backend:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     uses: forkable-co/0-common-actions/.github/workflows/rust-ci.yml@main
     with:
       db_user: grid0
@@ -72,14 +78,14 @@ jobs:
 
   web:
     needs: changes
-    if: needs.changes.outputs.web == 'true'
+    if: needs.changes.outputs.web == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     uses: forkable-co/0-common-actions/.github/workflows/web-ci.yml@main
     with:
       build_script: build
 
   license:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     uses: forkable-co/0-common-actions/.github/workflows/license-ci.yml@main
     with:
       manifests: |
