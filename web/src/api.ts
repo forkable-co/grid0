@@ -101,7 +101,38 @@ export const api = {
         expectedVersion,
       )
       .then((r) => r.version),
+
+  // The active cell's value/formula/style, for the ribbon's live state.
+  cellInfo: (id: string, sheet: number, cell: string) =>
+    api
+      .runCommand(id, "workbook.cell", { sheet, cell })
+      .then((r) => r.result as CellInfo),
+
+  // Run a formatting command against a range (default: one cell). Self-contained
+  // commands only (they carry their target as `range`), so no engine selection
+  // sync is needed. Returns the bumped version.
+  applyCommand: (
+    id: string,
+    command: string,
+    params: Record<string, unknown>,
+    expectedVersion: number,
+  ) =>
+    api
+      .runCommand(id, "engine.execute", { command, params }, expectedVersion)
+      .then((r) => r.version),
 };
+
+export interface CellInfo {
+  cell: string;
+  value: CellValue;
+  text: string;
+  formula: string | null;
+  style?: {
+    font?: { bold?: boolean; italic?: boolean; underline?: string; strike?: boolean };
+    align?: { horizontal?: string | null };
+    num_fmt?: unknown;
+  };
+}
 
 export type CellValue = string | number | boolean | null;
 
