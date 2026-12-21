@@ -57,6 +57,72 @@ function cellStr(v: CellValue | undefined): string {
   return String(v);
 }
 
+// A block of cell inputs as TSV (tab-separated columns, newline-separated rows),
+// the shape spreadsheets exchange through the OS clipboard. A cell containing a
+// tab, newline or quote is double-quoted with "" escaping, matching how Excel /
+// Sheets quote such cells — so a multi-line cell round-trips.
+function blockToTSV(block: CellValue[][]): string {
+  return block
+    .map((row) =>
+      row
+        .map((v) => {
+          const s = cellStr(v);
+          return /[\t\n"]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+        })
+        .join("\t"),
+    )
+    .join("\n");
+}
+
+// Parse clipboard TSV (from Excel / Sheets / grid0) into a rectangular grid of
+// cell inputs. Columns split on tab, rows on newline; a field may be double-quoted
+// so it can hold tabs or newlines, with "" meaning a literal quote. Short rows are
+// padded so the engine receives a full rectangle.
+function parseClipboardTable(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          quoted = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === '"' && field === "") quoted = true;
+    else if (ch === "\t") {
+      row.push(field);
+      field = "";
+    } else if (ch === "\n") {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else if (ch !== "\r") field += ch;
+  }
+  if (field !== "" || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  // Drop the single empty row a trailing newline leaves behind.
+  if (rows.length > 1) {
+    const last = rows[rows.length - 1];
+    if (last.length === 1 && last[0] === "") rows.pop();
+  }
+  const width = rows.reduce((m, r) => Math.max(m, r.length), 0);
+  for (const r of rows) while (r.length < width) r.push("");
+  return rows;
+}
+
 // Translate a cell's compact engine style into CSS, so formatting applied via the
 // ribbon (bold, colour, fill, alignment, …) visibly takes effect in the grid.
 function cellCss(s: CellGridStyle | null | undefined): CSSProperties {
@@ -281,6 +347,10 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   // the block was cut, `cutSource` is the range it came from, cleared on paste.
   const [clipboard, setClipboard] = useState<CellValue[][] | null>(null);
   const [cutSource, setCutSource] = useState<string | null>(null);
+  // The exact TSV written to the OS clipboard for a pending cut. On paste we clear
+  // the source only when the clipboard still holds that same text — so a cut
+  // followed by copying elsewhere pastes as a plain copy, not a move.
+  const cutTextRef = useRef<string | null>(null);
   // Which sheet the grid views/edits, and the workbook's sheet list (for the tabs).
   const [activeSheet, setActiveSheet] = useState(0);
   const [sheets, setSheets] = useState<{ name: string }[]>([]);
@@ -524,30 +594,65 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     return block;
   }
 
-  // Copy into the in-app clipboard. A plain copy cancels any pending cut.
+  // Best-effort: mirror a copied/cut block onto the OS clipboard as TSV, so it can
+  // be pasted into Excel / Sheets and so our own paste handler sees it. Ignored
+  // where the Clipboard API is unavailable — the in-app clipboard still works.
+  function writeOsClipboard(text: string) {
+    navigator.clipboard?.writeText(text).catch(() => {});
+  }
+
+  // Copy into the in-app clipboard (and the OS clipboard). A plain copy cancels any
+  // pending cut.
   function copySelection() {
     const block = selectionBlock();
     setClipboard(block);
     setCutSource(null);
+    cutTextRef.current = null;
+    writeOsClipboard(blockToTSV(block));
     setStatus(`Copied ${block.length}×${block[0]?.length ?? 0}`);
   }
 
   // Cut: copy, and remember the source so paste can clear it.
   function cutSelection() {
     const block = selectionBlock();
+    const tsv = blockToTSV(block);
     setClipboard(block);
     setCutSource(selRange);
+    cutTextRef.current = tsv;
+    writeOsClipboard(tsv);
     setStatus(`Cut ${block.length}×${block[0]?.length ?? 0}`);
   }
 
-  // Paste the clipboard block with the active cell as its top-left, via one
-  // range.setValues; for a cut, clear the source in a second write threaded on the
-  // returned version (so the two writes don't race into a conflict). Grows the
-  // window to fit and selects what was pasted.
-  async function pasteClipboard() {
-    if (!clipboard || clipboard.length === 0) return;
-    const h = clipboard.length;
-    const w = clipboard[0]?.length ?? 0;
+  // A native paste (Ctrl/Cmd+V, or the Paste menu) over the grid: take the OS
+  // clipboard's TSV and paste it, so data from Excel / Sheets / another app lands
+  // in the grid. Falls back to the in-app clipboard when the OS clipboard has no
+  // text (e.g. the Clipboard API could not store our own copy).
+  async function onGridPaste(e: React.ClipboardEvent) {
+    if (editing) return; // a cell editor handles its own paste
+    e.preventDefault();
+    const text = e.clipboardData.getData("text/plain");
+    if (text) {
+      const block = parseClipboardTable(text);
+      // A move only when the clipboard still holds exactly our pending cut.
+      const ownCut = cutSource && text === cutTextRef.current ? cutSource : null;
+      await pasteBlock(block, ownCut);
+      if (!ownCut) {
+        setCutSource(null);
+        cutTextRef.current = null;
+      }
+    } else if (clipboard) {
+      await pasteBlock(clipboard, cutSource);
+    }
+  }
+
+  // Paste a block of inputs with the active cell as its top-left, via one
+  // range.setValues; for a cut (`clearSource` set), clear the source in a second
+  // write threaded on the returned version (so the two writes don't race into a
+  // conflict). Grows the window to fit and selects what was pasted.
+  async function pasteBlock(block: CellValue[][], clearSource: string | null) {
+    if (!block || block.length === 0) return;
+    const h = block.length;
+    const w = block[0]?.length ?? 0;
     if (w === 0) return;
     const or = sel.r;
     const oc = sel.c;
@@ -563,17 +668,18 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     setBusy(true);
     setStatus(null);
     try {
-      const paste = await api.runEngine(workbook.id, "range.setValues", { range: origin, values: clipboard }, version);
+      const paste = await api.runEngine(workbook.id, "range.setValues", { range: origin, values: block }, version);
       let v = paste.version;
       if (!paste.outcome.ok) {
         setStatus(`paste: ${paste.outcome.message ?? "could not paste here"}`);
         setVersion(v);
         return;
       }
-      if (cutSource) {
-        const cleared = await api.runEngine(workbook.id, "edit.clearContents", { range: cutSource }, v);
+      if (clearSource) {
+        const cleared = await api.runEngine(workbook.id, "edit.clearContents", { range: clearSource }, v);
         v = cleared.version;
         setCutSource(null);
+        cutTextRef.current = null;
       }
       setVersion(v);
       onError("");
@@ -595,7 +701,8 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
       const k = e.key.toLowerCase();
       if (k === "c") { e.preventDefault(); copySelection(); return; }
       if (k === "x") { e.preventDefault(); cutSelection(); return; }
-      if (k === "v") { e.preventDefault(); pasteClipboard(); return; }
+      // Ctrl/Cmd+V is left to fire the native paste event (onGridPaste), so the OS
+      // clipboard — Excel, Sheets, another app — can be read.
     }
     const { r, c } = sel;
     // `extend` (Shift) grows the selection from the anchor instead of moving a
@@ -794,7 +901,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
           }}
         />
       </div>
-      <div className="gridscroll" ref={gridRef} tabIndex={0} onKeyDown={onGridKeyDown} onScroll={onGridScroll}>
+      <div className="gridscroll" ref={gridRef} tabIndex={0} onKeyDown={onGridKeyDown} onPaste={onGridPaste} onScroll={onGridScroll}>
         <table className={`sheet${resize ? ` resizing-${resize.kind}` : ""}`}>
           <colgroup>
             <col style={{ width: ROWNUM_W }} />
