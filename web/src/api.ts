@@ -69,15 +69,50 @@ export const api = {
   getWorkbook: (id: string) => req<Workbook>("GET", `/v1/workbooks/${id}`),
 
   // Run a command against a workbook; returns the (possibly bumped) version + result.
-  runCommand: (id: string, command: string, params: Record<string, unknown> = {}) =>
+  runCommand: (
+    id: string,
+    command: string,
+    params: Record<string, unknown> = {},
+    expectedVersion?: number,
+  ) =>
     req<{ version: number; result: unknown }>("POST", `/v1/workbooks/${id}/commands`, {
       command,
       params,
+      ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
     }),
 
-  // Convenience: the server-rendered HTML grid for the active sheet.
-  workbookHtml: (id: string) =>
+  // A sheet's cells as a grid: display text + editable input, over an explicit range.
+  readGrid: (id: string, sheet: number, range: string) =>
     api
-      .runCommand(id, "workbook.html", {})
-      .then((r) => (r.result as { html: string }).html),
+      .runCommand(id, "workbook.read", { sheet, range })
+      .then((r) => r.result as GridData),
+
+  // The engine read-model: sheet names, active sheet, selection, etc.
+  inspect: (id: string) =>
+    api.runCommand(id, "workbook.inspect", {}).then((r) => r.result as InspectData),
+
+  // Set one cell's input (text, number or =formula); returns the bumped version.
+  setCell: (id: string, sheet: number, cell: string, input: string, expectedVersion: number) =>
+    api
+      .runCommand(
+        id,
+        "engine.execute",
+        { command: "cell.set", params: { sheet, cell, input } },
+        expectedVersion,
+      )
+      .then((r) => r.version),
 };
+
+export type CellValue = string | number | boolean | null;
+
+export interface GridData {
+  range: string;
+  sheet: string;
+  values: CellValue[][];
+  inputs: CellValue[][];
+}
+
+export interface InspectData {
+  sheets: { name: string }[];
+  selection?: unknown;
+}

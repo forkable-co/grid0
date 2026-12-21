@@ -94,6 +94,7 @@ pub fn registry() -> Registry<WorkbookCtx> {
     r.register(Arc::new(EngineCommands));
     r.register(Arc::new(EngineExecute));
     r.register(Arc::new(WorkbookInspect));
+    r.register(Arc::new(WorkbookRead));
     r.register(Arc::new(WorkbookHtml));
     r
 }
@@ -207,6 +208,53 @@ impl Command<WorkbookCtx> for WorkbookInspect {
         session
             .execute_headless("document.inspect", json!({}))
             .map_err(|e| CommandError::Failed(e.to_string()))
+    }
+}
+
+/// `workbook.read` — a sheet's cells as a rectangular grid, for the editable grid
+/// view. Returns both the **display** text (what the cell shows) and the **input**
+/// (the formula string or raw value a user edits), over the sheet's used range (or
+/// an explicit `range`). A non-writing read over the engine's `sheet.read`.
+struct WorkbookRead;
+
+#[async_trait]
+impl Command<WorkbookCtx> for WorkbookRead {
+    fn meta(&self) -> CommandMeta {
+        cmd_meta(
+            "workbook.read",
+            "A sheet's cells as a grid of display text + editable input (for the grid view).",
+            "{ sheet?: number|string, range?: \"A1:D10\" }",
+            false,
+        )
+    }
+
+    async fn run(&self, ctx: &WorkbookCtx, params: Value) -> Result<Value, CommandError> {
+        // Pass through the caller's sheet/range, if any.
+        let mut base = serde_json::Map::new();
+        if let Some(s) = params.get("sheet") {
+            base.insert("sheet".into(), s.clone());
+        }
+        if let Some(r) = params.get("range") {
+            base.insert("range".into(), r.clone());
+        }
+        let mut display_params = base.clone();
+        display_params.insert("formatted".into(), Value::Bool(true));
+        let mut input_params = base;
+        input_params.insert("formulas".into(), Value::Bool(true));
+
+        let mut session = ctx.lock()?;
+        let display = session
+            .execute_headless("sheet.read", Value::Object(display_params))
+            .map_err(|e| CommandError::Failed(e.to_string()))?;
+        let input = session
+            .execute_headless("sheet.read", Value::Object(input_params))
+            .map_err(|e| CommandError::Failed(e.to_string()))?;
+        Ok(json!({
+            "range": display.get("range").cloned().unwrap_or(Value::Null),
+            "sheet": display.get("sheet").cloned().unwrap_or(Value::Null),
+            "values": display.get("values").cloned().unwrap_or_else(|| json!([])),
+            "inputs": input.get("values").cloned().unwrap_or_else(|| json!([])),
+        }))
     }
 }
 
@@ -326,6 +374,51 @@ mod tests {
         assert!(
             html.to_ascii_lowercase().contains("<table") || html.contains("<"),
             "renders some HTML markup"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_values_recalculate_and_read_back() {
+        // The usable core: writing a value and a formula via engine.execute must
+        // recalculate, and workbook.read must return the recomputed display text
+        // plus the editable inputs — the exact round-trip the SPA grid relies on.
+        let ctx = WorkbookCtx::new_blank("xlsx");
+        let reg = registry();
+        reg.dispatch(
+            &ctx,
+            "engine.execute",
+            json!({ "command": "cell.set", "params": { "cell": "A1", "input": "42" } }),
+            true,
+        )
+        .await
+        .expect("set A1");
+        reg.dispatch(
+            &ctx,
+            "engine.execute",
+            json!({ "command": "cell.set", "params": { "cell": "B1", "input": "=A1*2" } }),
+            true,
+        )
+        .await
+        .expect("set B1 formula");
+
+        let out = reg
+            .dispatch(&ctx, "workbook.read", json!({}), false)
+            .await
+            .expect("workbook.read runs without edit");
+        let values = out["values"].as_array().expect("values grid");
+        let inputs = out["inputs"].as_array().expect("inputs grid");
+        // Display grid shows the recomputed B1 = 84.
+        assert!(
+            values.iter().flat_map(|r| r.as_array().unwrap()).any(|v| v == &json!("84")),
+            "formula recalculated to 84: {out}"
+        );
+        // Input grid preserves the formula source for editing.
+        assert!(
+            inputs
+                .iter()
+                .flat_map(|r| r.as_array().unwrap())
+                .any(|v| v == &json!("=A1*2")),
+            "input grid keeps the formula source: {out}"
         );
     }
 }
