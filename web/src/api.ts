@@ -187,11 +187,27 @@ export type EngineColor = "Auto" | { Rgb: number } | { Theme: [number, number] }
 
 export type CellValue = string | number | boolean | null;
 
+// Compact per-cell style for grid rendering (from the server's `compact_style`):
+// b=bold, i=italic, s=strike, u=underline; color/fill are #RRGGBB; h is the
+// horizontal alignment (lower-case); wrap toggles text wrapping.
+export interface CellGridStyle {
+  b?: boolean;
+  i?: boolean;
+  s?: boolean;
+  u?: boolean;
+  color?: string;
+  fill?: string;
+  h?: string;
+  wrap?: boolean;
+}
+
 export interface GridData {
   range: string;
   sheet: string;
   values: CellValue[][];
   inputs: CellValue[][];
+  // Parallel to `values`; null where the cell has default styling.
+  styles: (CellGridStyle | null)[][];
 }
 
 export interface InspectData {

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
+import type { CSSProperties } from "react";
 import {
   ApiError,
   api,
+  type CellGridStyle,
   type CellInfo,
   type CellValue,
   type EngineCmd,
@@ -30,6 +32,24 @@ function colLabel(n: number): string {
 function cellStr(v: CellValue | undefined): string {
   if (v === null || v === undefined) return "";
   return String(v);
+}
+
+// Translate a cell's compact engine style into CSS, so formatting applied via the
+// ribbon (bold, colour, fill, alignment, …) visibly takes effect in the grid.
+function cellCss(s: CellGridStyle | null | undefined): CSSProperties {
+  if (!s) return {};
+  const decoration = [s.u ? "underline" : "", s.s ? "line-through" : ""]
+    .filter(Boolean)
+    .join(" ");
+  return {
+    fontWeight: s.b ? 700 : undefined,
+    fontStyle: s.i ? "italic" : undefined,
+    textDecoration: decoration || undefined,
+    color: s.color,
+    background: s.fill,
+    textAlign: (s.h as CSSProperties["textAlign"]) || undefined,
+    whiteSpace: s.wrap ? "normal" : undefined,
+  };
 }
 
 export function App() {
@@ -333,6 +353,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
                       onClick={() => !isEditing && select(r, c)}
                       onDoubleClick={() => startEdit(r, c)}
                       className={`${isEditing ? "editing" : ""}${isSel ? " selected" : ""}`}
+                      style={isEditing ? undefined : cellCss(grid?.styles?.[r]?.[c])}
                     >
                       {isEditing ? (
                         <input

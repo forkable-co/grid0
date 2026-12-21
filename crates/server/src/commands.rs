@@ -311,10 +311,114 @@ impl Command<WorkbookCtx> for WorkbookInspect {
     }
 }
 
+/// Column label for a 0-based column index: 0→"A", 25→"Z", 26→"AA".
+fn col_label(mut n: u32) -> String {
+    let mut s = String::new();
+    loop {
+        s.insert(0, (b'A' + (n % 26) as u8) as char);
+        if n < 26 {
+            break;
+        }
+        n = n / 26 - 1;
+    }
+    s
+}
+
+/// The top-left cell of an A1 range ("A1:H30", "Sheet1!B2", "C4") as 0-based
+/// `(row, col)`. Defaults to `A1` on anything unparseable.
+fn range_origin(range: &str) -> (u32, u32) {
+    let first = range.split(':').next().unwrap_or("A1");
+    let first = first.rsplit('!').next().unwrap_or(first);
+    let bytes = first.as_bytes();
+    let mut col = 0u32;
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+        col = col * 26 + (bytes[i].to_ascii_uppercase() - b'A' + 1) as u32;
+        i += 1;
+    }
+    let row: u32 = first[i..].parse().unwrap_or(1);
+    (row.saturating_sub(1), col.saturating_sub(1))
+}
+
+/// A blank display/input cell (empty string or null) — carries no style worth fetching.
+fn is_blank(v: &Value) -> bool {
+    matches!(v, Value::Null) || matches!(v, Value::String(s) if s.is_empty())
+}
+
+/// Engine `Color` serde (`"Auto"` | `{Rgb}` | `{Theme}`) → a CSS hex string. Only
+/// `Rgb` is resolved; `Theme` needs the workbook palette, so v0 renders it default.
+fn color_hex(c: &Value) -> Option<String> {
+    c.get("Rgb")
+        .and_then(Value::as_u64)
+        .map(|n| format!("#{:06X}", n & 0xFF_FFFF))
+}
+
+/// A compact, CSS-ready style for one cell — or `None` when the cell is entirely
+/// default, so the grid payload only carries styles that actually differ.
+fn compact_style(style: &Value) -> Option<Value> {
+    let font = style.get("font");
+    let fill = style.get("fill");
+    let align = style.get("align");
+    let get_bool = |o: Option<&Value>, k: &str| {
+        o.and_then(|v| v.get(k)).and_then(Value::as_bool).unwrap_or(false)
+    };
+    let bold = get_bool(font, "bold");
+    let italic = get_bool(font, "italic");
+    let strike = get_bool(font, "strike");
+    let underlined = font
+        .and_then(|f| f.get("underline"))
+        .and_then(Value::as_str)
+        .is_some_and(|u| u != "None");
+    let color = font.and_then(|f| f.get("color")).and_then(color_hex);
+    let fill_color = fill
+        .filter(|f| f.get("pattern").and_then(Value::as_str) == Some("Solid"))
+        .and_then(|f| f.get("fg"))
+        .and_then(color_hex);
+    let h = align
+        .and_then(|a| a.get("h"))
+        .and_then(Value::as_str)
+        .filter(|h| *h != "General")
+        .map(|h| h.to_lowercase());
+    let wrap = get_bool(align, "wrap");
+
+    if !bold && !italic && !strike && !underlined && color.is_none() && fill_color.is_none() && h.is_none() && !wrap {
+        return None;
+    }
+    let mut o = serde_json::Map::new();
+    if bold {
+        o.insert("b".into(), json!(true));
+    }
+    if italic {
+        o.insert("i".into(), json!(true));
+    }
+    if strike {
+        o.insert("s".into(), json!(true));
+    }
+    if underlined {
+        o.insert("u".into(), json!(true));
+    }
+    if let Some(c) = color {
+        o.insert("color".into(), json!(c));
+    }
+    if let Some(c) = fill_color {
+        o.insert("fill".into(), json!(c));
+    }
+    if let Some(h) = h {
+        o.insert("h".into(), json!(h));
+    }
+    if wrap {
+        o.insert("wrap".into(), json!(true));
+    }
+    Some(Value::Object(o))
+}
+
 /// `workbook.read` — a sheet's cells as a rectangular grid, for the editable grid
-/// view. Returns both the **display** text (what the cell shows) and the **input**
-/// (the formula string or raw value a user edits), over the sheet's used range (or
-/// an explicit `range`). A non-writing read over the engine's `sheet.read`.
+/// view. Returns the **display** text (what the cell shows), the **input** (the
+/// formula string or raw value a user edits), and a parallel **styles** grid
+/// (compact per-cell styling, `null` where default) so the grid renders bold,
+/// colour, fill, alignment, … — not just text. Styles are fetched only for
+/// non-blank cells, keeping the payload small. A non-writing read over the
+/// engine's `sheet.read` + `cell.get`.
 struct WorkbookRead;
 
 #[async_trait]
@@ -349,11 +453,51 @@ impl Command<WorkbookCtx> for WorkbookRead {
         let input = session
             .execute_headless("sheet.read", Value::Object(input_params))
             .map_err(|e| CommandError::Failed(e.to_string()))?;
+
+        // Build a styles grid parallel to the display values. Styles are per-cell
+        // (`cell.get`); fetch only non-blank cells so a mostly-empty viewport costs
+        // a handful of reads, not one per visible cell.
+        let range_str = display
+            .get("range")
+            .and_then(Value::as_str)
+            .unwrap_or("A1");
+        let (row0, col0) = range_origin(range_str);
+        let empty: Vec<Value> = Vec::new();
+        let value_rows = display.get("values").and_then(Value::as_array).unwrap_or(&empty);
+        let input_rows = input.get("values").and_then(Value::as_array);
+        let mut styles: Vec<Value> = Vec::with_capacity(value_rows.len());
+        for (r, row) in value_rows.iter().enumerate() {
+            let cells = row.as_array().cloned().unwrap_or_default();
+            let mut srow: Vec<Value> = Vec::with_capacity(cells.len());
+            for (c, dv) in cells.iter().enumerate() {
+                let input_blank = input_rows
+                    .and_then(|ir| ir.get(r))
+                    .and_then(Value::as_array)
+                    .and_then(|rr| rr.get(c))
+                    .is_none_or(is_blank);
+                if is_blank(dv) && input_blank {
+                    srow.push(Value::Null);
+                    continue;
+                }
+                let cell = format!("{}{}", col_label(col0 + c as u32), row0 + r as u32 + 1);
+                let got = session
+                    .execute_headless("cell.get", json!({ "cell": cell }))
+                    .map_err(|e| CommandError::Failed(e.to_string()))?;
+                srow.push(
+                    got.get("style")
+                        .and_then(compact_style)
+                        .unwrap_or(Value::Null),
+                );
+            }
+            styles.push(Value::Array(srow));
+        }
+
         Ok(json!({
             "range": display.get("range").cloned().unwrap_or(Value::Null),
             "sheet": display.get("sheet").cloned().unwrap_or(Value::Null),
             "values": display.get("values").cloned().unwrap_or_else(|| json!([])),
             "inputs": input.get("values").cloned().unwrap_or_else(|| json!([])),
+            "styles": styles,
         }))
     }
 }
@@ -720,6 +864,41 @@ mod tests {
             assert_eq!(o["ok"], json!(true), "{cmd} ran: {o}");
             assert_eq!(o["changed"], json!(true), "{cmd} changed the workbook: {o}");
         }
+    }
+
+    #[test]
+    fn a1_helpers_round_trip() {
+        assert_eq!(col_label(0), "A");
+        assert_eq!(col_label(25), "Z");
+        assert_eq!(col_label(26), "AA");
+        assert_eq!(range_origin("A1:H30"), (0, 0));
+        assert_eq!(range_origin("C4"), (3, 2));
+        assert_eq!(range_origin("Sheet1!B2:D9"), (1, 1));
+        assert_eq!(range_origin("A1"), (0, 0));
+        assert_eq!(range_origin(""), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn the_grid_read_carries_per_cell_styles() {
+        // The grid renders formatting, not just text: workbook.read returns a
+        // `styles` grid parallel to the values — populated for styled cells, null
+        // for plain ones — so Bold / colour / fill / align visibly take effect.
+        let ctx = WorkbookCtx::new_blank("xlsx");
+        let reg = registry();
+        exec(&ctx, "cell.set", json!({ "cell": "A1", "input": "hi" })).await;
+        exec(&ctx, "home.bold", json!({ "range": "A1", "on": true })).await;
+        exec(&ctx, "home.fillColor", json!({ "range": "A1", "color": "#00FF00" })).await;
+        exec(&ctx, "cell.set", json!({ "cell": "B1", "input": "plain" })).await;
+
+        let out = reg
+            .dispatch(&ctx, "workbook.read", json!({ "range": "A1:B1" }), false)
+            .await
+            .expect("read");
+        let styles = out["styles"].as_array().expect("styles grid");
+        let a1 = &styles[0][0];
+        assert_eq!(a1["b"], json!(true), "A1 is bold in the styles grid: {out}");
+        assert_eq!(a1["fill"], json!("#00FF00"), "A1 carries its fill colour: {out}");
+        assert_eq!(styles[0][1], json!(null), "a plain cell has no style: {out}");
     }
 
     #[tokio::test]
