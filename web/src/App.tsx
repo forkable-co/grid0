@@ -14,11 +14,20 @@ import {
 } from "./api";
 import { Ribbon } from "./Ribbon";
 
-// The editable viewport grid0 v0 renders/edits. The engine holds far more; this
-// is the window the SPA shows until a scrolling canvas lands.
-const VIEW_COLS = 8;
-const VIEW_ROWS = 30;
-const VIEW_RANGE = `A1:${colLabel(VIEW_COLS - 1)}${VIEW_ROWS}`;
+// The grid loads a window starting at A1 and grows it lazily as you scroll (or
+// arrow past the edge), up to a cap. True cell virtualization is a later slice;
+// this already lets you reach far beyond the old fixed 8×30.
+const INIT_ROWS = 40;
+const INIT_COLS = 18;
+const MAX_ROWS = 500;
+const MAX_COLS = 52; // through column AZ
+const GROW_ROWS = 40;
+const GROW_COLS = 12;
+const EDGE_PX = 240; // grow once the scroll comes within this of the far edge
+
+function viewRange(rows: number, cols: number): string {
+  return `A1:${colLabel(cols - 1)}${rows}`;
+}
 
 function colLabel(n: number): string {
   let s = "";
@@ -233,16 +242,20 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   // Which tab is being renamed inline, and the draft name.
   const [renaming, setRenaming] = useState<number | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  // The loaded window (grows lazily); the selected cell is kept scrolled into view.
+  const [dims, setDims] = useState({ rows: INIT_ROWS, cols: INIT_COLS });
+  const selCellRef = useRef<HTMLTableCellElement>(null);
 
   const selRef = `${colLabel(sel.c)}${sel.r + 1}`;
+  const range = viewRange(dims.rows, dims.cols);
 
   const load = useCallback(async () => {
     try {
-      setGrid(await api.readGrid(workbook.id, activeSheet, VIEW_RANGE));
+      setGrid(await api.readGrid(workbook.id, activeSheet, range));
     } catch (e) {
       onError(String(e));
     }
-  }, [workbook.id, activeSheet, onError]);
+  }, [workbook.id, activeSheet, range, onError]);
 
   const loadCell = useCallback(
     async (ref: string) => {
@@ -288,14 +301,25 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     loadSheets();
   }, [workbook.id, workbook.version, loadCatalog, loadSheets]);
 
-  // (Re)load the grid whenever the viewed sheet changes (and on mount).
+  // Reset the selection when the viewed sheet/workbook changes.
   useEffect(() => {
     setSel({ r: 0, c: 0 });
     setEditing(null);
     setStatus(null);
-    load();
     loadCell("A1");
-  }, [workbook.id, activeSheet, load, loadCell]);
+  }, [workbook.id, activeSheet, loadCell]);
+
+  // Fetch the grid whenever the sheet or the loaded window changes (load closes
+  // over `range`, so growing the window re-fetches without touching the selection).
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  // Keep the selected cell scrolled into view, so arrow-key nav never leaves it
+  // off-screen as the window grows.
+  useEffect(() => {
+    selCellRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [sel]);
 
   // Keep the formula bar showing the selected cell's raw input — but not while an
   // in-grid edit is open (that input owns the draft then).
@@ -402,9 +426,16 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     if (editing) return;
     const { r, c } = sel;
     const move = (dr: number, dc: number) => {
-      const nr = Math.min(VIEW_ROWS - 1, Math.max(0, r + dr));
-      const nc = Math.min(VIEW_COLS - 1, Math.max(0, c + dc));
-      if (nr !== r || nc !== c) select(nr, nc);
+      const nr = Math.min(MAX_ROWS - 1, Math.max(0, r + dr));
+      const nc = Math.min(MAX_COLS - 1, Math.max(0, c + dc));
+      if (nr === r && nc === c) return;
+      // Grow the loaded window if we step past its current edge (React batches
+      // this with the selection below, so the new cell renders before it scrolls).
+      setDims((d) => ({
+        rows: nr >= d.rows ? Math.min(MAX_ROWS, d.rows + GROW_ROWS) : d.rows,
+        cols: nc >= d.cols ? Math.min(MAX_COLS, d.cols + GROW_COLS) : d.cols,
+      }));
+      select(nr, nc);
     };
     switch (e.key) {
       case "ArrowUp": e.preventDefault(); move(-1, 0); break;
@@ -418,6 +449,17 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
           e.preventDefault();
           startEdit(r, c, e.key);
         }
+    }
+  }
+
+  // Grow the loaded window as the scroll nears the far edge (infinite-scroll).
+  function onGridScroll(e: React.UIEvent<HTMLDivElement>) {
+    const el = e.currentTarget;
+    if (el.scrollTop + el.clientHeight > el.scrollHeight - EDGE_PX) {
+      setDims((d) => (d.rows < MAX_ROWS ? { ...d, rows: Math.min(MAX_ROWS, d.rows + GROW_ROWS) } : d));
+    }
+    if (el.scrollLeft + el.clientWidth > el.scrollWidth - EDGE_PX) {
+      setDims((d) => (d.cols < MAX_COLS ? { ...d, cols: Math.min(MAX_COLS, d.cols + GROW_COLS) } : d));
     }
   }
 
@@ -462,8 +504,8 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     }
   }
 
-  const rows = Array.from({ length: VIEW_ROWS });
-  const cols = Array.from({ length: VIEW_COLS });
+  const rows = Array.from({ length: dims.rows });
+  const cols = Array.from({ length: dims.cols });
 
   return (
     <div className="sheetwrap">
@@ -477,7 +519,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
       <div className="sheethead">
         <h2>{workbook.title}</h2>
         <span className="muted small">
-          {grid?.sheet ?? "…"} · {VIEW_RANGE} {busy && "· saving…"}
+          {grid?.sheet ?? "…"} · {range} {busy && "· saving…"}
         </span>
         {status && <span className="ribbon-status" title={status}>{status}</span>}
       </div>
@@ -501,7 +543,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
           }}
         />
       </div>
-      <div className="gridscroll" ref={gridRef} tabIndex={0} onKeyDown={onGridKeyDown}>
+      <div className="gridscroll" ref={gridRef} tabIndex={0} onKeyDown={onGridKeyDown} onScroll={onGridScroll}>
         <table className="sheet">
           <thead>
             <tr>
@@ -523,6 +565,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
                   return (
                     <td
                       key={c}
+                      ref={isSel ? selCellRef : undefined}
                       onClick={() => !isEditing && select(r, c)}
                       onDoubleClick={() => startEdit(r, c)}
                       className={`${isEditing ? "editing" : ""}${isSel ? " selected" : ""}`}
