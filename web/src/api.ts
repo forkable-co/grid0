@@ -24,6 +24,34 @@ export interface CommandMeta {
   risk: string;
 }
 
+// One entry of the live GridCraft engine catalog (from `engine.commands`). The
+// ribbon drives label/shortcut/enablement from this so they can never drift from
+// the engine; `enabled` is computed against the workbook's current state, with a
+// human `disabled_reason` when off.
+export interface EngineCmd {
+  id: string;
+  label: string;
+  menu: string[];
+  shortcut?: string | null;
+  shortcut_mac?: string | null;
+  params: string;
+  enabled: boolean;
+  disabled_reason?: string | null;
+}
+
+// The honest outcome of running one engine command (see the server's
+// `EngineOutcome`). `changed` is the only "it worked as an edit" signal; `ui`
+// lists dialogs/panes the desktop app would have shown (dropped in v0); `message`
+// carries the engine's own guidance when `ok` is false.
+export interface CommandOutcome {
+  command: string;
+  ok: boolean;
+  changed: boolean;
+  ui: string[];
+  result: unknown;
+  message: string | null;
+}
+
 export class ApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -108,10 +136,17 @@ export const api = {
       .runCommand(id, "workbook.cell", { sheet, cell })
       .then((r) => r.result as CellInfo),
 
-  // Run a formatting command against a range (default: one cell). Self-contained
-  // commands only (they carry their target as `range`), so no engine selection
-  // sync is needed. Returns the bumped version.
-  applyCommand: (
+  // The live engine command catalog for this workbook: labels, shortcuts and —
+  // crucially — each command's `enabled`/`disabled_reason`, which the ribbon uses
+  // to light buttons up instead of a hand-maintained allow-list.
+  engineCommands: (id: string) =>
+    api.runCommand(id, "engine.commands", {}).then((r) => r.result as EngineCmd[]),
+
+  // Run an engine command against the workbook and return BOTH the (possibly
+  // bumped) version and the honest outcome, so the caller can tell a real edit
+  // from a dialog-only / no-op / refused command. Self-contained commands carry
+  // their target as `range` (plus any picker param), so no selection sync needed.
+  runEngine: (
     id: string,
     command: string,
     params: Record<string, unknown>,
@@ -119,7 +154,7 @@ export const api = {
   ) =>
     api
       .runCommand(id, "engine.execute", { command, params }, expectedVersion)
-      .then((r) => r.version),
+      .then((r) => ({ version: r.version, outcome: r.result as CommandOutcome })),
 };
 
 export interface CellInfo {
@@ -127,12 +162,28 @@ export interface CellInfo {
   value: CellValue;
   text: string;
   formula: string | null;
-  style?: {
-    font?: { bold?: boolean; italic?: boolean; underline?: string; strike?: boolean };
-    align?: { horizontal?: string | null };
-    num_fmt?: unknown;
-  };
+  style?: CellStyle;
 }
+
+// The engine's serialized cell `Style` (externally-tagged enums). Colour is
+// `"Auto"` | `{ Rgb: 0xRRGGBB }` | `{ Theme: [i, tint] }`; alignment is `h`/`v`
+// (not "horizontal"); underline is a variant name ("Single", "Double", …).
+export interface CellStyle {
+  font?: {
+    name?: string;
+    size?: number;
+    bold?: boolean;
+    italic?: boolean;
+    underline?: string;
+    strike?: boolean;
+    color?: EngineColor;
+  };
+  fill?: { pattern?: string; fg?: EngineColor; bg?: EngineColor };
+  align?: { h?: string; v?: string; wrap?: boolean };
+  num_fmt?: unknown;
+}
+
+export type EngineColor = "Auto" | { Rgb: number } | { Theme: [number, number] };
 
 export type CellValue = string | number | boolean | null;
 

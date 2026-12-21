@@ -1,9 +1,10 @@
 // Generated from the pinned GridCraft engine's ribbon catalog
 // (forkable-co/gridcraft `crates/engine/src/catalog.rs`): every ribbon
 // tab/group/button, with its engine command id. Do not hand-edit — regenerate
-// when the engine pin moves. Which buttons are actually ENABLED is decided by the
-// wired-handler map in Ribbon.tsx, not here, so the full Excel-like shell renders
-// and we light buttons up as we wire them (see docs/ribbon-parity.md).
+// when the engine pin moves. Which buttons are ENABLED is decided at runtime by
+// the live `engine.commands` catalog (each command's own `enabled` flag for the
+// current workbook), not by a hand-maintained list here or in Ribbon.tsx, so the
+// shell can never drift from what the engine can do (see docs/ribbon-parity.md).
 
 export type RibbonItem = { label: string; command: string };
 export type RibbonGroup = { name: string; items: RibbonItem[] };

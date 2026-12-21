@@ -181,3 +181,63 @@ table.sheet th.selhdr { background: #dfeee8; color: var(--accent); }
 .ribbon-btn:disabled { color: #b4c0cd; cursor: default; }
 .ribbon-btn.armed { background: #dfeee8; border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .ribbon-btn .rb-label { pointer-events: none; }
+.ribbon-btn .rb-caret { pointer-events: none; font-size: 0.6rem; margin-left: 3px; opacity: 0.7; }
+
+/* Picker dropdowns (font, size, colour, number format, …) — word0 .ribbon-menu. */
+.ribbon-item { position: relative; display: inline-flex; }
+.ribbon-menu {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  z-index: 50;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+  padding: 4px;
+  min-width: 140px;
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.ribbon-menu-item {
+  text-align: left;
+  border: none;
+  background: none;
+  border-radius: 4px;
+  padding: 0.3rem 0.5rem;
+  font-size: 0.8rem;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.ribbon-menu-item:hover { background: #eef6f2; }
+.ribbon-swatches {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  width: 148px;
+}
+.ribbon-swatch {
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 0;
+  cursor: pointer;
+}
+.ribbon-swatch:hover { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ribbon-input { flex-direction: row; gap: 4px; min-width: 200px; }
+.ribbon-input input { flex: 1; font-size: 0.8rem; padding: 0.25rem 0.4rem; }
+.ribbon-input button { font-size: 0.78rem; padding: 0.25rem 0.5rem; }
+.ribbon-status {
+  margin-left: auto;
+  font-size: 0.76rem;
+  color: var(--muted);
+  max-width: 48ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
