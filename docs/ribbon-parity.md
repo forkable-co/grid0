@@ -133,9 +133,9 @@ Status: ✅ works · ▣ contextual (needs an object) · ◐ view/front-end only
 - [x] wire · [x] test — `home.deleteRows` Delete Sheet Rows — ✅ works
 - [x] wire · [x] test — `home.deleteColumns` Delete Sheet Columns — ✅ works
 - [x] wire · [ ] test — `home.deleteSheet` Delete Sheet — ▣ contextual — needs a table/pivot/chart/shape selected
-- [x] wire · [x] test — `home.rowHeight` Row Height — ✅ works via picker
+- [x] wire · [x] test — `home.rowHeight` Row Height — ✅ works via picker + drag the row-header border
 - [x] wire · [x] test — `home.autofitRowHeight` AutoFit Row Height — ✅ works
-- [x] wire · [x] test — `home.columnWidth` Column Width — ✅ works via picker
+- [x] wire · [x] test — `home.columnWidth` Column Width — ✅ works via picker + drag the column-header border
 - [x] wire · [x] test — `home.autofitColumnWidth` AutoFit Column Width — ✅ works
 - [x] wire · [x] test — `home.defaultWidth` Default Width — ✅ works via picker
 - [x] wire · [x] test — `home.hideRows` Hide Rows — ✅ works

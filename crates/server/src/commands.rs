@@ -492,12 +492,53 @@ impl Command<WorkbookCtx> for WorkbookRead {
             styles.push(Value::Array(srow));
         }
 
+        // Per-line sizes for the returned window, so the grid renders real column
+        // widths / row heights and can offer drag-to-resize. Pixels at 96 dpi — the
+        // model's unit, and exactly what `home.columnWidth`/`home.rowHeight` take
+        // back as `width`/`height`. Indexed from the range origin (the grid window
+        // starts at A1, so `colWidths[c]` is column `c`).
+        let n_rows = value_rows.len() as u32;
+        let n_cols = value_rows
+            .iter()
+            .filter_map(Value::as_array)
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0) as u32;
+        let sheet_name = display.get("sheet").and_then(Value::as_str);
+        let (col_widths, row_heights, default_col_width, default_row_height) =
+            match session.active() {
+                Some(doc) => {
+                    let wb = &doc.wb;
+                    let si = sheet_name
+                        .and_then(|n| wb.sheet_index(n))
+                        .unwrap_or_else(|| wb.active_sheet());
+                    match wb.sheet(si) {
+                        Some(sh) => (
+                            (col0..col0 + n_cols)
+                                .map(|c| sh.col_width(c).round() as u32)
+                                .collect::<Vec<u32>>(),
+                            (row0..row0 + n_rows)
+                                .map(|r| sh.row_height(r).round() as u32)
+                                .collect::<Vec<u32>>(),
+                            sh.default_col_width.round() as u32,
+                            sh.default_row_height.round() as u32,
+                        ),
+                        None => (Vec::new(), Vec::new(), 0, 0),
+                    }
+                }
+                None => (Vec::new(), Vec::new(), 0, 0),
+            };
+
         Ok(json!({
             "range": display.get("range").cloned().unwrap_or(Value::Null),
             "sheet": display.get("sheet").cloned().unwrap_or(Value::Null),
             "values": display.get("values").cloned().unwrap_or_else(|| json!([])),
             "inputs": input.get("values").cloned().unwrap_or_else(|| json!([])),
             "styles": styles,
+            "colWidths": col_widths,
+            "rowHeights": row_heights,
+            "defaultColWidth": default_col_width,
+            "defaultRowHeight": default_row_height,
         }))
     }
 }
@@ -899,6 +940,39 @@ mod tests {
         assert_eq!(a1["b"], json!(true), "A1 is bold in the styles grid: {out}");
         assert_eq!(a1["fill"], json!("#00FF00"), "A1 carries its fill colour: {out}");
         assert_eq!(styles[0][1], json!(null), "a plain cell has no style: {out}");
+    }
+
+    #[tokio::test]
+    async fn the_grid_read_carries_line_sizes_and_reflects_a_resize() {
+        // The grid renders real column widths / row heights and offers drag-to-resize:
+        // workbook.read returns `colWidths`/`rowHeights` (pixels, aligned to the
+        // window from A1) plus the sheet defaults. A `home.columnWidth` /
+        // `home.rowHeight` set — the drag handles send pixels via `cols`/`rows` —
+        // must show up in the next read.
+        let ctx = WorkbookCtx::new_blank("xlsx");
+        let reg = registry();
+
+        let before = reg
+            .dispatch(&ctx, "workbook.read", json!({ "range": "A1:C3" }), false)
+            .await
+            .expect("read");
+        let dcw = before["defaultColWidth"].as_u64().expect("defaultColWidth");
+        let drh = before["defaultRowHeight"].as_u64().expect("defaultRowHeight");
+        assert!(dcw > 0 && drh > 0, "sheet defaults are positive: {before}");
+        assert_eq!(before["colWidths"].as_array().unwrap().len(), 3, "a width per column: {before}");
+        assert_eq!(before["rowHeights"].as_array().unwrap().len(), 3, "a height per row: {before}");
+        assert_eq!(before["colWidths"][1], json!(dcw), "unresized column B is the default: {before}");
+
+        exec(&ctx, "home.columnWidth", json!({ "cols": "B:B", "width": 140 })).await;
+        exec(&ctx, "home.rowHeight", json!({ "rows": "2:2", "height": 44 })).await;
+
+        let after = reg
+            .dispatch(&ctx, "workbook.read", json!({ "range": "A1:C3" }), false)
+            .await
+            .expect("read");
+        assert_eq!(after["colWidths"][1], json!(140), "column B picked up its new width: {after}");
+        assert_eq!(after["colWidths"][0], json!(dcw), "column A is still the default: {after}");
+        assert_eq!(after["rowHeights"][1], json!(44), "row 2 picked up its new height: {after}");
     }
 
     #[tokio::test]
