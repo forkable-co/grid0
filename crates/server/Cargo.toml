@@ -1,0 +1,34 @@
+[package]
+name = "grid0-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "grid0 backend: GridCraft's spreadsheet engine on the forkable platform (Axum + Postgres RLS)."
+
+[[bin]]
+name = "grid0-server"
+path = "src/main.rs"
+
+[dependencies]
+zero-tenant.workspace = true
+zero-http.workspace = true
+zero-auth = { workspace = true, features = ["pg"] }
+zero-authz.workspace = true
+zero-command.workspace = true
+async-trait.workspace = true
+tower-sessions.workspace = true
+gridcraft-engine.workspace = true
+axum.workspace = true
+tokio.workspace = true
+# Specified in full (not via workspace) so the `migrate` feature is on for the
+# embedded migrations; features union with other crates' sqlx to one 0.9 build.
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "migrate", "macros"] }
+uuid.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+utoipa.workspace = true
+tower-http.workspace = true

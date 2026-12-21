@@ -1,0 +1,75 @@
+//! grid0 backend — GridCraft's spreadsheet engine on the forkable platform.
+//!
+//! Phase-1 backend: Axum + Postgres with row-level-security tenant isolation
+//! (`zero-tenant`), session auth (`zero-auth`), the shared error contract
+//! (`zero-http`), a workbooks resource, the `zero-authz` ReBAC sharing model, and
+//! the engine `/v1/convert` proof.
+//!
+//! grid0 v0 is server-authoritative: the GridCraft engine runs here (every edit is
+//! an `engine.execute` command against a headless `Session`); a client-side wasm
+//! engine for instant local editing is a later slice.
+//!
+//! `grid0-server openapi` prints the OpenAPI 3.1 document to stdout and exits (no
+//! database needed), so CI and the client generator can snapshot the contract.
+#![forbid(unsafe_code)]
+
+mod auth;
+mod authz;
+mod commands;
+mod config;
+mod error;
+mod format;
+mod openapi;
+mod routes;
+mod store;
+
+use anyhow::Context;
+use sqlx::postgres::PgPoolOptions;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    // `openapi` subcommand: dump the contract and exit, before any DB work.
+    if std::env::args().nth(1).as_deref() == Some("openapi") {
+        use utoipa::OpenApi;
+        let doc = openapi::ApiDoc::openapi()
+            .to_pretty_json()
+            .context("serializing OpenAPI document")?;
+        println!("{doc}");
+        return Ok(());
+    }
+
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let cfg = config::Config::from_env()?;
+
+    let pool = PgPoolOptions::new()
+        .max_connections(cfg.max_connections)
+        .connect(&cfg.database_url)
+        .await
+        .context("connecting to Postgres")?;
+
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .context("running migrations")?;
+
+    // The workbook backing store (ADR 0001), built once and shared by the router.
+    let store: std::sync::Arc<dyn store::WorkbookStore> =
+        std::sync::Arc::new(store::pg::PgStore::new(pool.clone()));
+
+    let sessions = routes::session_layer(cfg.secure_cookies);
+    let app = routes::router(pool, store, sessions, &cfg.web_dist);
+
+    let listener = tokio::net::TcpListener::bind(&cfg.bind_addr)
+        .await
+        .with_context(|| format!("binding {}", cfg.bind_addr))?;
+    tracing::info!("grid0-server listening on http://{}", cfg.bind_addr);
+
+    axum::serve(listener, app).await.context("server error")?;
+    Ok(())
+}

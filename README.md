@@ -1,0 +1,82 @@
+# grid0
+
+**A multi-tenant, self-hostable web spreadsheet** — [GridCraft](https://github.com/storytold/gridcraft)'s
+clean-room Rust calculation engine, driven server-side on the **forkable 0-suite**
+platform, with organization management, tenant isolation (Postgres Row-Level
+Security) and per-workbook sharing.
+
+grid0 is the spreadsheet sibling of [word0](https://github.com/forkable-co/word0):
+same platform, same operating model, a different engine.
+
+> **Status: early bootstrap (v0).** The compliant skeleton is in place — Rust
+> backend (auth, org/tenant isolation, ReBAC sharing, the workbook resource, the
+> engine command bridge, the xlsx/csv/tsv/html/json format gateway) and a minimal
+> React SPA. v0 is **server-authoritative**: the engine runs server-side and every
+> edit is a command. A client-side wasm engine and an interactive grid canvas are
+> the next slices (see `.agents-this-repo.md`).
+
+## Why
+
+- **No lock-in.** Workbooks import/export as real `.xlsx` (plus CSV/TSV/HTML/JSON);
+  the whole app is self-hostable with documented steps.
+- **Tenant isolation is structural.** Every tenant table has RLS; the app connects
+  as a NOSUPERUSER role so isolation can't be bypassed in code.
+- **Per-workbook sharing.** A ReBAC authorizer (`viewer`/`editor`/`owner`, with
+  folder inheritance) decides who can view, edit or share each workbook.
+- **One command surface.** Every action is a named command against the GridCraft
+  engine, drivable by HTTP today and by a CLI / MCP agent surface later.
+
+## Architecture
+
+```
+React + Vite SPA  ──HTTP──▶  Axum server  ──▶  GridCraft engine (headless Session)
+   (web/)                    (crates/server)        (forkable-co/gridcraft, pinned)
+                                  │
+                                  ├─ zero-tenant / zero-auth / zero-authz / zero-command (0-libs)
+                                  └─ Postgres (RLS, NOSUPERUSER app role)
+```
+
+- **Engine** — `forkable-co/gridcraft` (a pinned fork of `storytold/gridcraft`,
+  MIT/Apache-2.0). grid0 uses the headless layer only; the egui GUI is dropped.
+- **Platform substrate** — `forkable-co/0-libs` crates, git-pinned to one rev.
+- **Format gateway** — `crates/server/src/format.rs` maps a format string to the
+  engine's `io` codecs.
+
+## Run it locally
+
+```sh
+# 1. Postgres with the NOSUPERUSER app role (RLS-enforcing)
+docker compose up -d
+
+# 2. Backend
+DATABASE_URL=postgres://grid0_app:grid0_app@localhost:5432/grid0 \
+  cargo run -p grid0-server
+
+# 3. SPA (dev, proxied to the backend)
+cd web && pnpm install && pnpm dev
+```
+
+Then open the SPA (Vite prints the URL) or hit the API at `http://127.0.0.1:8099`.
+The OpenAPI contract is at `GET /v1/openapi.json` (also `cargo run -p grid0-server -- openapi`).
+
+## Develop
+
+```sh
+cargo clippy --all-targets -- -D warnings   # no warnings
+cargo test                                  # unit tests
+cargo test -- --ignored                     # RLS integration tier (needs Postgres)
+cargo deny check licenses                   # dependency licences
+cd web && pnpm build && pnpm typecheck      # SPA
+```
+
+See `CONTRIBUTING.md` and `.agents-this-repo.md` for conventions, and `RELEASING.md`
+for the release pipeline.
+
+## Licence
+
+grid0 is [MPL-2.0](LICENSE). It depends on permissive (MIT/Apache-2.0) upstreams,
+including the GridCraft engine; third-party attribution ships in
+`THIRD-PARTY-NOTICES.txt`. `cargo-deny` enforces an MPL-compatible licence
+allow-list (no GPL/AGPL).
+
+Maintainer contact: alex@karo.co.nz

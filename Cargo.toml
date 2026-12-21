@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = ["crates/server"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MPL-2.0"
+
+[workspace.dependencies]
+# --- Platform substrate (forkable-co 0-libs) ------------------------------------
+# All pinned to ONE rev merged on 0-libs `main` (0-contrib core.md §9); a rev move
+# is its own PR (versioning.md). 0-libs is public, so CI resolves it with no token.
+zero-tenant = { git = "https://github.com/forkable-co/0-libs", rev = "f34d97aa60b387f7f1466a94c94bc01791035140" }
+zero-http = { git = "https://github.com/forkable-co/0-libs", rev = "f34d97aa60b387f7f1466a94c94bc01791035140" }
+zero-auth = { git = "https://github.com/forkable-co/0-libs", rev = "f34d97aa60b387f7f1466a94c94bc01791035140" }
+zero-authz = { git = "https://github.com/forkable-co/0-libs", rev = "f34d97aa60b387f7f1466a94c94bc01791035140" }
+zero-command = { git = "https://github.com/forkable-co/0-libs", rev = "f34d97aa60b387f7f1466a94c94bc01791035140" }
+
+# --- GridCraft engine (byte-oriented workbook model + calc, driven server-side) --
+# Forked into forkable-co/gridcraft (from storytold/gridcraft, MIT/Apache-2.0) and
+# pinned to one rev (gridcraft v0.20.0), so grid0 controls availability and can
+# patch upstream. The engine's own storytold/craft-libs git deps stay vetted
+# third-party upstreams (core.md rule 9), pinned by the engine's own manifest.
+#
+# The `gridcraft-engine` façade re-exports the headless layer grid0 drives:
+# `Session` (the whole command catalog via `execute`), `io` (xlsx/csv/tsv/html/json
+# read + write), and `model`/`calc`/`core`/`formula`/`numfmt`. The egui `ui-egui`
+# crate is NOT pulled in (grid0 is server-side), so gridcraft's egui/winit patches
+# are not needed here.
+gridcraft-engine = { git = "https://github.com/forkable-co/gridcraft", rev = "fc9fd456b70041e7beced6d295085b83349c3ea3" }
+
+# --- Third-party (versions aligned with 0-libs) ---------------------------------
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+async-trait = "0.1"
+# tower-sessions 0.14 = the axum-0.8-compatible line (axum-core 0.5). We do NOT use
+# zero-auth's `session` feature — it pins tower-sessions 0.13 (axum 0.7), whose
+# `Session` can't be an axum-0.8 extractor. We keep zero-auth's hash/verify/lockout
+# and inline the tiny session get/set in auth.rs. The in-memory store is used for
+# now; a Postgres session store compatible with sqlx 0.9 is the follow-up.
+tower-sessions = "0.14"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# OpenAPI: derive the spec from the handler/type annotations (MIT/Apache-2.0).
+utoipa = { version = "5", features = ["uuid"] }
+# Static file serving for the built SPA under /app (MIT).
+tower-http = { version = "0.6", features = ["fs"] }

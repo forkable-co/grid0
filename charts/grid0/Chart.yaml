@@ -1,0 +1,18 @@
+apiVersion: v2
+name: grid0
+description: Multi-tenant, self-hostable web spreadsheet — the GridCraft calculation engine driven server-side, with tenant isolation (Postgres RLS) and per-workbook sharing. Part of the 0-suite.
+type: application
+# version (chart) and appVersion (image tag) are set at release time to the
+# grid0 version, which tracks the pinned GridCraft minor line.
+version: 0.0.0
+appVersion: "0.0.0"
+home: https://github.com/forkable-co/grid0
+sources:
+  - https://github.com/forkable-co/grid0
+keywords:
+  - spreadsheet
+  - xlsx
+  - multi-tenant
+  - self-hosted
+maintainers:
+  - name: forkable-co

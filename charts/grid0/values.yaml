@@ -1,0 +1,76 @@
+# Default values for grid0.
+
+image:
+  repository: ghcr.io/forkable-co/grid0
+  # tag defaults to the chart's appVersion
+  tag: ""
+  pullPolicy: IfNotPresent
+
+replicaCount: 1
+
+# NOTE: grid0 currently uses an in-memory session store, so sessions are
+# per-pod. Keep replicaCount: 1 until a shared session store lands, or sessions
+# won't survive across pods.
+
+service:
+  type: ClusterIP
+  port: 8099
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: grid0.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 1Gi
+
+# --- Database -------------------------------------------------------------------
+# grid0 MUST connect as a NOSUPERUSER role or Postgres RLS (tenant isolation) is
+# silently bypassed.
+postgresql:
+  # Bundle a single-instance Postgres in the release (turnkey self-host). Set to
+  # false and use externalDatabase for production / managed Postgres.
+  enabled: true
+  image: postgres:18
+  # Superuser used only to bootstrap + create the app role (not by grid0 itself).
+  superuserPassword: ""   # REQUIRED when enabled (no default — it's a secret)
+  database: grid0
+  # The NOSUPERUSER role grid0 connects as (created by the init script).
+  appUser: grid0_app
+  appPassword: ""         # REQUIRED when enabled (no default — it's a secret)
+  storage:
+    size: 8Gi
+    storageClassName: ""
+
+externalDatabase:
+  # Used when postgresql.enabled is false. Point at a NOSUPERUSER role.
+  # e.g. postgres://grid0_app:...@db.example.org:5432/grid0
+  url: ""
+
+# Extra env for the server (e.g. MAX_CONNECTIONS is set from here).
+env:
+  MAX_CONNECTIONS: "10"
+
+podSecurityContext:
+  fsGroup: 10001
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

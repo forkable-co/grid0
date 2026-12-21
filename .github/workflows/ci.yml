@@ -1,0 +1,76 @@
+name: CI
+
+# A `changes` job detects which parts of the tree a PR/push touched, and each
+# heavy job runs only when relevant — so a docs-only change doesn't trigger the
+# Rust tiers or the SPA build.
+#
+# backend: clippy (-D warnings), unit tests, and the RLS integration tier against
+# a Postgres service, via rust-ci. grid0 connects as the NOSUPERUSER `grid0_app`
+# role (RLS enforced); db/init/01-app-role.sql creates it as the superuser.
+#
+# web: the SPA build (`pnpm build`), via web-ci. grid0 v0 is server-authoritative
+# (the engine runs server-side; no client-side wasm engine yet), so no wasm
+# toolchain is wired here — that is a later slice (see .agents-this-repo.md).
+#
+# license: cargo-deny enforces deny.toml's licence allow-list over the whole
+# dependency graph (licensing.md: permissive/weak-copyleft, MPL-compatible; no
+# GPL/AGPL).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      web: ${{ steps.filter.outputs.web }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            rust:
+              - '**/Cargo.toml'
+              - '**/Cargo.lock'
+              - 'crates/**'
+              - 'db/**'
+              - 'deny.toml'
+              - '.github/workflows/ci.yml'
+            web:
+              - 'web/**'
+              - '.github/workflows/ci.yml'
+
+  backend:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    uses: forkable-co/0-common-actions/.github/workflows/rust-ci.yml@main
+    with:
+      db_user: grid0
+      db_password: grid0
+      db_name: grid0
+      database_url: "postgres://grid0_app:grid0_app@localhost:5432/grid0"
+      role_setup_sql: "db/init/01-app-role.sql"
+      integration: true
+
+  web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    uses: forkable-co/0-common-actions/.github/workflows/web-ci.yml@main
+    with:
+      build_script: build
+
+  license:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    uses: forkable-co/0-common-actions/.github/workflows/license-ci.yml@main
+    with:
+      manifests: |
+        Cargo.toml
+      config: deny.toml

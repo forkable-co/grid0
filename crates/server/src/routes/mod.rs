@@ -1,0 +1,112 @@
+//! HTTP routes.
+//!
+//! `/v1/auth/*` is session-based authentication. `/v1/convert` is the stateless
+//! engine proof (no DB, no auth). `/v1/workbooks` is the tenant-scoped resource:
+//! the active tenant comes from the caller's session, and every DB access goes
+//! through `zero_tenant::begin_tenant` so row-level security scopes it.
+
+pub(crate) mod commands;
+pub(crate) mod convert;
+pub(crate) mod workbooks;
+
+use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse, Redirect};
+use axum::routing::{get, post};
+use sqlx::PgPool;
+use tower_http::services::ServeDir;
+use tower_sessions::{MemoryStore, SessionManagerLayer};
+
+const MAX_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
+
+/// How long a tenant's built permission engine is reused before it is reloaded
+/// from Postgres. Short: a grant change invalidates the cache explicitly, so this
+/// is only a backstop (and bounds how stale a check can be if an invalidation is
+/// ever missed).
+const AUTHZ_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: PgPool,
+    /// The workbook backing store (ADR 0001). Today a `PgStore` over `pool`; the
+    /// seam cloud/local stores will implement. Byte/metadata reads go through this.
+    pub store: std::sync::Arc<dyn crate::store::WorkbookStore>,
+    /// Short-lived per-tenant cache of built permission engines, so a request
+    /// doesn't reload the tenant's grant set from Postgres to re-confirm a
+    /// permission that hasn't changed.
+    pub authz: crate::authz::AuthzCache,
+}
+
+/// Build the session-manager layer.
+///
+/// Uses an in-memory store: sessions are per-process and lost on restart — fine
+/// for a single-process deployment. A Postgres-backed store (survives restart,
+/// shared across replicas) is blocked on a session store compatible with
+/// sqlx 0.9; see the note in the workspace `Cargo.toml`.
+pub fn session_layer(secure_cookies: bool) -> SessionManagerLayer<MemoryStore> {
+    SessionManagerLayer::new(MemoryStore::default()).with_secure(secure_cookies)
+}
+
+pub fn router(
+    pool: PgPool,
+    store: std::sync::Arc<dyn crate::store::WorkbookStore>,
+    sessions: SessionManagerLayer<MemoryStore>,
+    web_dist: &str,
+) -> Router {
+    let state = AppState {
+        store,
+        pool,
+        authz: crate::authz::AuthzCache::new(AUTHZ_CACHE_TTL),
+    };
+
+    // The built SPA under /app: real files in /app/assets/* are served from disk;
+    // any other /app path (the SPA's own client-side routes) serves index.html
+    // with 200 so the app boots and routes client-side. index.html is read once at
+    // startup; if the frontend isn't built it is absent and /app paths 404,
+    // leaving the API unaffected.
+    let index_html = std::fs::read_to_string(format!("{web_dist}/index.html")).ok();
+    let spa_fallback = move |uri: axum::http::Uri| {
+        let html = index_html.clone();
+        async move {
+            match html {
+                Some(h) if uri.path().starts_with("/app") => Html(h).into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+    };
+
+    Router::new()
+        .route("/health", get(|| async { "ok" }))
+        .route("/", get(|| async { Redirect::temporary("/app/") }))
+        .nest_service(
+            "/app/assets",
+            ServeDir::new(format!("{web_dist}/assets"))
+                .precompressed_br()
+                .precompressed_gzip(),
+        )
+        .route("/v1/auth/signup", post(crate::auth::signup))
+        .route("/v1/auth/login", post(crate::auth::login))
+        .route("/v1/auth/logout", post(crate::auth::logout))
+        .route("/v1/auth/me", get(crate::auth::me))
+        .route("/v1/convert", post(convert::convert))
+        .route("/v1/openapi.json", get(crate::openapi::openapi_json))
+        .route("/v1/commands", get(commands::list_commands))
+        .route(
+            "/v1/workbooks",
+            post(workbooks::create).get(workbooks::list),
+        )
+        .route("/v1/workbooks/import", post(workbooks::import))
+        .route("/v1/workbooks/{id}", get(workbooks::get_one))
+        .route("/v1/workbooks/{id}/raw", get(workbooks::get_raw))
+        .route("/v1/workbooks/{id}/download", get(workbooks::download))
+        .route(
+            "/v1/workbooks/{id}/grants",
+            post(workbooks::add_grant).delete(workbooks::remove_grant),
+        )
+        .route("/v1/workbooks/{id}/commands", post(commands::run_command))
+        .fallback(spa_fallback)
+        .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
+        .layer(sessions)
+        .with_state(state)
+}
