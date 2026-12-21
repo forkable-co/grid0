@@ -99,15 +99,20 @@ input {
 .sheettab-add:hover:not(:disabled) { background: #e7edf3; color: var(--text); }
 .sheettab-add:disabled { opacity: 0.5; cursor: default; }
 
-table.sheet { border-collapse: collapse; font-variant-numeric: tabular-nums; user-select: none; }
+/* Fixed layout so the per-column widths in the <colgroup> (from the engine) are
+   authoritative and drag-to-resize is exact; row heights come from each <tr>. */
+table.sheet { border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; user-select: none; }
+table.sheet.resizing-col, table.sheet.resizing-col * { cursor: col-resize; }
+table.sheet.resizing-row, table.sheet.resizing-row * { cursor: row-resize; }
 table.sheet td input { user-select: text; }
 table.sheet th,
 table.sheet td {
   border: 1px solid var(--line);
   padding: 0;
-  min-width: 80px;
-  height: 24px;
+  box-sizing: border-box;
+  overflow: hidden;
 }
+table.sheet thead th { height: 22px; }
 table.sheet thead th,
 table.sheet .rownum,
 table.sheet .corner {
@@ -115,8 +120,27 @@ table.sheet .corner {
   color: var(--muted);
   font-weight: 600;
   text-align: center;
-  min-width: 36px;
   position: sticky;
+}
+/* Drag handles straddling the header border; they sit above the sticky headers
+   (which are positioned, so these absolute children anchor to them). */
+table.sheet .col-resize {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 4;
+}
+table.sheet .row-resize {
+  position: absolute;
+  left: 0;
+  bottom: -3px;
+  width: 100%;
+  height: 7px;
+  cursor: row-resize;
+  z-index: 4;
 }
 /* Sticky headers: box-shadow dividers survive border-collapse while scrolling,
    where the collapsed border can be clipped; z-index keeps the row-number column

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
 import {
   ApiError,
   api,
@@ -24,6 +24,16 @@ const MAX_COLS = 52; // through column AZ
 const GROW_ROWS = 40;
 const GROW_COLS = 12;
 const EDGE_PX = 240; // grow once the scroll comes within this of the far edge
+const ROWNUM_W = 44; // width of the row-number gutter (px)
+const MIN_COL_W = 24; // smallest a column can be dragged to (px)
+const MIN_ROW_H = 16; // smallest a row can be dragged to (px)
+
+// A live column/row resize drag.
+interface Resize {
+  kind: "col" | "row";
+  index: number;
+  size: number;
+}
 
 function viewRange(rows: number, cols: number): string {
   return `A1:${colLabel(cols - 1)}${rows}`;
@@ -284,6 +294,12 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   // The loaded window (grows lazily); the selected cell is kept scrolled into view.
   const [dims, setDims] = useState({ rows: INIT_ROWS, cols: INIT_COLS });
   const selCellRef = useRef<HTMLTableCellElement>(null);
+  // A live column/row resize drag: `size` (px) updates as the pointer moves and is
+  // committed to the engine on mouse-up. Kept here so the grid re-renders smoothly
+  // under the drag; a ref mirrors it for the document-level handlers.
+  const [resize, setResize] = useState<Resize | null>(null);
+  const resizeRef = useRef<Resize | null>(null);
+  resizeRef.current = resize;
 
   const selRef = `${colLabel(sel.c)}${sel.r + 1}`;
   const range = viewRange(dims.rows, dims.cols);
@@ -667,6 +683,55 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     }
   }
 
+  // Current size of a column / row (px), with the in-progress drag overlaid so the
+  // grid tracks the pointer before the change is committed.
+  const colW = (c: number): number =>
+    resize?.kind === "col" && resize.index === c
+      ? resize.size
+      : grid?.colWidths?.[c] ?? grid?.defaultColWidth ?? 64;
+  const rowH = (r: number): number =>
+    resize?.kind === "row" && resize.index === r
+      ? resize.size
+      : grid?.rowHeights?.[r] ?? grid?.defaultRowHeight ?? 20;
+
+  // Start a column/row resize. The document listeners are attached synchronously
+  // here (not via an effect) so even a fast drag's move/up are never missed; the
+  // live `size` re-renders the grid under the pointer, and release commits it to
+  // the engine. The engine takes pixels (its own unit) and targets whole lines via
+  // `cols`/`rows`. The override is held until the reload lands the real size, so
+  // the line doesn't flash back.
+  function startResize(kind: "col" | "row", index: number, e: ReactMouseEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const start = kind === "col" ? colW(index) : rowH(index);
+    const startPos = kind === "col" ? e.clientX : e.clientY;
+    const min = kind === "col" ? MIN_COL_W : MIN_ROW_H;
+    setResize({ kind, index, size: start });
+    const onMove = (ev: MouseEvent) => {
+      const pos = kind === "col" ? ev.clientX : ev.clientY;
+      const size = Math.max(min, Math.round(start + (pos - startPos)));
+      setResize({ kind, index, size });
+    };
+    const onUp = async () => {
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+      const size = resizeRef.current?.size ?? start;
+      if (size === start) {
+        setResize(null);
+        return;
+      }
+      if (kind === "col") {
+        const col = colLabel(index);
+        await runCommand("home.columnWidth", { cols: `${col}:${col}`, width: size });
+      } else {
+        await runCommand("home.rowHeight", { rows: `${index + 1}:${index + 1}`, height: size });
+      }
+      setResize(null);
+    };
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+  }
+
   const rows = Array.from({ length: dims.rows });
   const cols = Array.from({ length: dims.cols });
 
@@ -730,21 +795,40 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
         />
       </div>
       <div className="gridscroll" ref={gridRef} tabIndex={0} onKeyDown={onGridKeyDown} onScroll={onGridScroll}>
-        <table className="sheet">
+        <table className={`sheet${resize ? ` resizing-${resize.kind}` : ""}`}>
+          <colgroup>
+            <col style={{ width: ROWNUM_W }} />
+            {cols.map((_, c) => (
+              <col key={c} style={{ width: colW(c) }} />
+            ))}
+          </colgroup>
           <thead>
             <tr>
               <th className="corner" />
               {cols.map((_, c) => (
                 <th key={c} className={sel.c === c ? "selhdr" : ""}>
                   {colLabel(c)}
+                  <span
+                    className="col-resize"
+                    title="Drag to resize column"
+                    onMouseDown={(e) => startResize("col", c, e)}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                  />
                 </th>
               ))}
             </tr>
           </thead>
           <tbody>
             {rows.map((_, r) => (
-              <tr key={r}>
-                <th className={`rownum${sel.r === r ? " selhdr" : ""}`}>{r + 1}</th>
+              <tr key={r} style={{ height: rowH(r) }}>
+                <th className={`rownum${sel.r === r ? " selhdr" : ""}`}>
+                  {r + 1}
+                  <span
+                    className="row-resize"
+                    title="Drag to resize row"
+                    onMouseDown={(e) => startResize("row", r, e)}
+                  />
+                </th>
                 {cols.map((_, c) => {
                   const isEditing = editing?.r === r && editing?.c === c;
                   const isSel = sel.r === r && sel.c === c;

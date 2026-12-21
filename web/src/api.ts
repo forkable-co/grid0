@@ -240,6 +240,12 @@ export interface GridData {
   inputs: CellValue[][];
   // Parallel to `values`; null where the cell has default styling.
   styles: (CellGridStyle | null)[][];
+  // Per-line sizes for the window (pixels), aligned to the range from A1 — one per
+  // column / row — plus the sheet defaults for any line past the window.
+  colWidths: number[];
+  rowHeights: number[];
+  defaultColWidth: number;
+  defaultRowHeight: number;
 }
 
 export interface InspectData {
