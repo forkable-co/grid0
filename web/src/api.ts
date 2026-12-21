@@ -14,6 +14,19 @@ export interface Workbook {
   sheet_count: number;
   created_at: string;
   version: number;
+  // Whether the workbook has an edit to undo / redo (drives the buttons).
+  can_undo: boolean;
+  can_redo: boolean;
+}
+
+// Result of an undo/redo: the new version, whether anything moved, the label of
+// the action, and the history flags afterwards.
+export interface HistoryResult {
+  version: number;
+  changed: boolean;
+  label?: string;
+  can_undo: boolean;
+  can_redo: boolean;
 }
 
 export interface CommandMeta {
@@ -135,11 +148,15 @@ export const api = {
     params: Record<string, unknown> = {},
     expectedVersion?: number,
   ) =>
-    req<{ version: number; result: unknown }>("POST", `/v1/workbooks/${id}/commands`, {
-      command,
-      params,
-      ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
-    }),
+    req<{ version: number; result: unknown; can_undo?: boolean; can_redo?: boolean }>(
+      "POST",
+      `/v1/workbooks/${id}/commands`,
+      {
+        command,
+        params,
+        ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
+      },
+    ),
 
   // A sheet's cells as a grid: display text + editable input, over an explicit range.
   readGrid: (id: string, sheet: number, range: string) =>
@@ -151,7 +168,8 @@ export const api = {
   inspect: (id: string) =>
     api.runCommand(id, "workbook.inspect", {}).then((r) => r.result as InspectData),
 
-  // Set one cell's input (text, number or =formula); returns the bumped version.
+  // Set one cell's input (text, number or =formula); returns the bumped version
+  // and the history flags after the edit.
   setCell: (id: string, sheet: number, cell: string, input: string, expectedVersion: number) =>
     api
       .runCommand(
@@ -160,7 +178,7 @@ export const api = {
         { command: "cell.set", params: { sheet, cell, input } },
         expectedVersion,
       )
-      .then((r) => r.version),
+      .then((r) => ({ version: r.version, canUndo: r.can_undo, canRedo: r.can_redo })),
 
   // The active cell's value/formula/style, for the ribbon's live state.
   cellInfo: (id: string, sheet: number, cell: string) =>
@@ -186,7 +204,19 @@ export const api = {
   ) =>
     api
       .runCommand(id, "engine.execute", { command, params }, expectedVersion)
-      .then((r) => ({ version: r.version, outcome: r.result as CommandOutcome })),
+      .then((r) => ({
+        version: r.version,
+        outcome: r.result as CommandOutcome,
+        canUndo: r.can_undo,
+        canRedo: r.can_redo,
+      })),
+
+  // Undo / redo the last edit. Both are writes: they bump the version and return
+  // the history flags (and `changed: false` when the stack was empty).
+  undo: (id: string, expectedVersion: number) =>
+    req<HistoryResult>("POST", `/v1/workbooks/${id}/undo`, { expected_version: expectedVersion }),
+  redo: (id: string, expectedVersion: number) =>
+    req<HistoryResult>("POST", `/v1/workbooks/${id}/redo`, { expected_version: expectedVersion }),
 };
 
 export interface CellInfo {

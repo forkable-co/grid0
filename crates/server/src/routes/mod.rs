@@ -123,6 +123,8 @@ pub fn router(
         .route("/v1/workbooks/import", post(workbooks::import))
         .route("/v1/workbooks/{id}", get(workbooks::get_one))
         .route("/v1/workbooks/{id}/raw", get(workbooks::get_raw))
+        .route("/v1/workbooks/{id}/undo", post(workbooks::undo))
+        .route("/v1/workbooks/{id}/redo", post(workbooks::redo))
         .route("/v1/workbooks/{id}/download", get(workbooks::download))
         .route(
             "/v1/workbooks/{id}/grants",

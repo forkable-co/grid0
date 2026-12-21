@@ -52,6 +52,41 @@ pub enum Written {
     Conflict,
 }
 
+/// The most snapshots kept on a workbook's undo stack; older ones are dropped as
+/// new edits arrive, so history is bounded (undo depth, like any editor).
+pub const HISTORY_CAP: i64 = 50;
+
+/// The pre-edit snapshot to push onto the undo stack when persisting an edit: the
+/// bytes as they were, and the label of the command about to change them (so the
+/// UI can name what an undo would reverse).
+pub struct UndoSnapshot<'a> {
+    pub bytes: &'a [u8],
+    pub sheet_count: i32,
+    pub label: &'a str,
+}
+
+/// Whether a workbook currently has anything to undo / redo (drives the buttons).
+#[derive(Clone, Copy)]
+pub struct HistoryFlags {
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+/// Outcome of an [`WorkbookStore::undo`] / [`WorkbookStore::redo`].
+pub enum HistoryMove {
+    /// A snapshot was restored: the new stored version, the label of the action
+    /// moved, and the history flags afterwards.
+    Ok {
+        version: i64,
+        label: String,
+        flags: HistoryFlags,
+    },
+    /// The stack was empty — nothing to undo/redo. The unchanged version + flags.
+    Empty { version: i64, flags: HistoryFlags },
+    /// `expected` no longer matched the stored version (a concurrent write).
+    Conflict,
+}
+
 /// One workbook's metadata, without its bytes (for list/metadata endpoints).
 pub struct WorkbookSummary {
     pub id: Uuid,
@@ -62,6 +97,9 @@ pub struct WorkbookSummary {
     /// `created_at` rendered as text (`YYYY-MM-DD HH:MM:SS…`), as the API returns it.
     pub created_at: String,
     pub version: i64,
+    /// Whether the workbook has undo / redo history available (for the buttons).
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
 
 /// A backing store for workbook bytes, addressed by tenant + workbook id. The
@@ -80,14 +118,26 @@ pub trait WorkbookStore: Send + Sync {
     /// authorization filtering is the caller's job.
     async fn list(&self, tenant: Uuid) -> Result<Vec<WorkbookSummary>>;
 
-    /// Persist new bytes for a workbook iff its stored version still equals
-    /// `expected`; returns [`Written::Conflict`] (not an error) when another
-    /// writer has moved it. The caller authorizes the write above the store.
-    async fn write(
+    /// Persist an edit and record it for undo, in one transaction: an optimistic
+    /// write guarded on `expected` (returns [`Written::Conflict`], not an error,
+    /// when another writer moved it first) that — only if the write lands — pushes
+    /// `undo` (the pre-edit snapshot) onto the undo stack, clears the redo stack (a
+    /// new edit invalidates redo), and trims the undo stack to [`HISTORY_CAP`]. The
+    /// caller authorizes the write above the store.
+    async fn write_edit(
         &self,
         tenant: Uuid,
         id: Uuid,
         body: WorkbookBody<'_>,
         expected: i64,
+        undo: UndoSnapshot<'_>,
     ) -> Result<Written>;
+
+    /// Undo the last edit: pop the undo stack's top snapshot, push the current
+    /// state onto the redo stack, and restore the snapshot as the live workbook
+    /// (bumping `version`) — all in one transaction, guarded on `expected`.
+    async fn undo(&self, tenant: Uuid, id: Uuid, expected: Option<i64>) -> Result<HistoryMove>;
+
+    /// Redo the last undone edit: the mirror of [`undo`] over the redo stack.
+    async fn redo(&self, tenant: Uuid, id: Uuid, expected: Option<i64>) -> Result<HistoryMove>;
 }

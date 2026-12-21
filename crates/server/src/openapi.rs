@@ -25,6 +25,8 @@ use utoipa::OpenApi;
         crate::routes::workbooks::get_one,
         crate::routes::workbooks::get_raw,
         crate::routes::workbooks::download,
+        crate::routes::workbooks::undo,
+        crate::routes::workbooks::redo,
         crate::routes::workbooks::add_grant,
         crate::routes::workbooks::remove_grant,
     ),
@@ -38,6 +40,7 @@ use utoipa::OpenApi;
         crate::routes::commands::CommandResult,
         crate::routes::workbooks::CreateReq,
         crate::routes::workbooks::GrantReq,
+        crate::routes::workbooks::HistoryReq,
         crate::routes::workbooks::WorkbookDto,
     )),
     tags(

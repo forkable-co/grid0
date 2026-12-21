@@ -326,6 +326,10 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
 function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string) => void }) {
   const [grid, setGrid] = useState<GridData | null>(null);
   const [version, setVersion] = useState(workbook.version);
+  // Whether there is an edit to undo / redo (server-tracked history under the
+  // stateless model); drives the toolbar buttons.
+  const [canUndo, setCanUndo] = useState(workbook.can_undo);
+  const [canRedo, setCanRedo] = useState(workbook.can_redo);
   const [editing, setEditing] = useState<{ r: number; c: number } | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -429,10 +433,12 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   // reload the workbook-wide bits (catalog, sheet list).
   useEffect(() => {
     setVersion(workbook.version);
+    setCanUndo(workbook.can_undo);
+    setCanRedo(workbook.can_redo);
     setActiveSheet(0);
     loadCatalog();
     loadSheets();
-  }, [workbook.id, workbook.version, loadCatalog, loadSheets]);
+  }, [workbook.id, workbook.version, workbook.can_undo, workbook.can_redo, loadCatalog, loadSheets]);
 
   // Reset the selection when the viewed sheet/workbook changes.
   useEffect(() => {
@@ -499,8 +505,15 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     if (value === prev) return; // no change
     setBusy(true);
     try {
-      const v = await api.setCell(workbook.id, activeSheet, ref, value, version);
+      const { version: v, canUndo: cu, canRedo: cr } = await api.setCell(
+        workbook.id,
+        activeSheet,
+        ref,
+        value,
+        version,
+      );
       setVersion(v);
+      applyHistoryFlags(cu, cr);
       await load();
       await loadCell(ref);
     } catch (e) {
@@ -701,6 +714,9 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
       const k = e.key.toLowerCase();
       if (k === "c") { e.preventDefault(); copySelection(); return; }
       if (k === "x") { e.preventDefault(); cutSelection(); return; }
+      // Undo (Ctrl/Cmd+Z), redo (Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z).
+      if (k === "z" && !e.shiftKey) { e.preventDefault(); history("undo"); return; }
+      if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); history("redo"); return; }
       // Ctrl/Cmd+V is left to fire the native paste event (onGridPaste), so the OS
       // clipboard — Excel, Sheets, another app — can be read.
     }
@@ -753,17 +769,61 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   // any picker-supplied params. Report the HONEST outcome: refresh on a real
   // change; otherwise say what actually happened (a dialog v0 can't show, or no
   // change) rather than implying success. A refusal shows the engine's guidance.
+  // Update the undo/redo flags from a command response (present only when the
+  // command changed the workbook; a read or no-op leaves them untouched).
+  function applyHistoryFlags(cu: boolean | undefined, cr: boolean | undefined) {
+    if (cu !== undefined) setCanUndo(cu);
+    if (cr !== undefined) setCanRedo(cr);
+  }
+
+  // Undo or redo the last edit (server-side history). On a real move, reload the
+  // grid / catalog / sheets exactly as an edit does; an empty stack is a no-op.
+  async function history(dir: "undo" | "redo") {
+    if (busy) return;
+    if (dir === "undo" ? !canUndo : !canRedo) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      const res =
+        dir === "undo"
+          ? await api.undo(workbook.id, version)
+          : await api.redo(workbook.id, version);
+      setVersion(res.version);
+      setCanUndo(res.can_undo);
+      setCanRedo(res.can_redo);
+      if (res.changed) {
+        onError("");
+        await loadCatalog();
+        const active = await loadSheets(); // the undone edit may have added/removed a sheet
+        if (active !== null && active !== activeSheet) {
+          setActiveSheet(active);
+        } else {
+          await load();
+          await loadCell(selRef);
+        }
+        setStatus(`${dir === "undo" ? "Undid" : "Redid"} ${res.label ?? ""}`.trim());
+      } else {
+        setStatus(dir === "undo" ? "Nothing to undo" : "Nothing to redo");
+      }
+    } catch (e) {
+      onError(e instanceof ApiError ? `${dir}: ${e.message}` : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function runCommand(command: string, params: Record<string, unknown> = {}) {
     setBusy(true);
     setStatus(null);
     try {
-      const { version: v, outcome } = await api.runEngine(
+      const { version: v, outcome, canUndo: cu, canRedo: cr } = await api.runEngine(
         workbook.id,
         command,
         { range: selRange, ...params },
         version,
       );
       setVersion(v);
+      applyHistoryFlags(cu, cr);
       if (outcome.changed) {
         onError("");
         await loadCatalog();
@@ -882,6 +942,24 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
         </div>
       </div>
       <div className="formulabar">
+        <button
+          className="histbtn"
+          title="Undo (Ctrl+Z)"
+          aria-label="Undo"
+          disabled={!canUndo || busy}
+          onClick={() => history("undo")}
+        >
+          ↶
+        </button>
+        <button
+          className="histbtn"
+          title="Redo (Ctrl+Y)"
+          aria-label="Redo"
+          disabled={!canRedo || busy}
+          onClick={() => history("redo")}
+        >
+          ↷
+        </button>
         <span className="namebox" title="Selected cell">{selRef}</span>
         <span className="fxmark">fx</span>
         <input
