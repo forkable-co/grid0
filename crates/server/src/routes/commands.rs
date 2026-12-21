@@ -155,10 +155,20 @@ pub async fn run_command(
         .await
         .map_err(map_cmd_err)?;
 
-    // Persist a writing command's result back through the store, bumping the
-    // version. The store's write is optimistic (guarded on `stored.version`), so a
+    // Persist only when the command actually CHANGED the workbook. `engine.execute`
+    // reports this in `result.changed`: a command that merely opened a dialog,
+    // toggled front-end-only view state, or was refused by the engine returns `Ok`
+    // but leaves the workbook untouched, and must not mint a spurious version or
+    // look like a successful edit. A writing command that does not report `changed`
+    // defaults to persisting (there are none today besides `engine.execute`).
+    let changed = result
+        .get("changed")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    // The store's write is optimistic (guarded on `stored.version`), so a
     // concurrent write that landed since the read is a clean 409, not a clobber.
-    let version = if writes {
+    let version = if writes && changed {
         let out = ctx
             .serialize()
             .map_err(|e| AppError::Internal(anyhow::anyhow!("re-serialize failed: {e:?}")))?;
