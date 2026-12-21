@@ -267,6 +267,8 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   const cancelEdit = useRef(false);
   // True while the mouse is dragging out a selection.
   const selecting = useRef(false);
+  // An in-app clipboard: the raw inputs of a copied block (lost on reload).
+  const [clipboard, setClipboard] = useState<CellValue[][] | null>(null);
   // Which sheet the grid views/edits, and the workbook's sheet list (for the tabs).
   const [activeSheet, setActiveSheet] = useState(0);
   const [sheets, setSheets] = useState<{ name: string }[]>([]);
@@ -493,11 +495,51 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     await writeCell(r, c, draft);
   }
 
+  // Copy the selection's raw inputs into the in-app clipboard (a 2D block).
+  function copySelection() {
+    const block: CellValue[][] = [];
+    for (let rr = r0; rr <= r1; rr++) {
+      const row: CellValue[] = [];
+      for (let cc = c0; cc <= c1; cc++) row.push(grid?.inputs?.[rr]?.[cc] ?? "");
+      block.push(row);
+    }
+    setClipboard(block);
+    setStatus(`Copied ${block.length}×${block[0]?.length ?? 0}`);
+  }
+
+  // Paste the clipboard block with the active cell as its top-left, in one
+  // range.setValues command. Grows the window to fit and selects what was pasted.
+  async function pasteClipboard() {
+    if (!clipboard || clipboard.length === 0) return;
+    const h = clipboard.length;
+    const w = clipboard[0]?.length ?? 0;
+    if (w === 0) return;
+    const or = sel.r;
+    const oc = sel.c;
+    const er = Math.min(MAX_ROWS - 1, or + h - 1);
+    const ec = Math.min(MAX_COLS - 1, oc + w - 1);
+    setDims((d) => ({
+      rows: Math.min(MAX_ROWS, Math.max(d.rows, er + 1)),
+      cols: Math.min(MAX_COLS, Math.max(d.cols, ec + 1)),
+    }));
+    setAnchor({ r: or, c: oc });
+    setSel({ r: er, c: ec });
+    await runCommand("range.setValues", {
+      range: `${colLabel(oc)}${or + 1}`,
+      values: clipboard,
+    });
+  }
+
   // Keyboard handling for a selected (non-editing) cell, so the grid behaves like
   // a spreadsheet: arrows move, Enter/F2 edit, Delete/Backspace clear, and typing
   // a printable character starts editing with that character.
   function onGridKeyDown(e: React.KeyboardEvent) {
     if (editing) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === "c") { e.preventDefault(); copySelection(); return; }
+      if (k === "v") { e.preventDefault(); pasteClipboard(); return; }
+    }
     const { r, c } = sel;
     // `extend` (Shift) grows the selection from the anchor instead of moving a
     // single-cell selection.
