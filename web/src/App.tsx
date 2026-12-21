@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import {
   ApiError,
   api,
+  setUnauthorizedHandler,
   type CellGridStyle,
   type CellInfo,
   type CellValue,
@@ -83,13 +84,22 @@ function Auth({ onAuthed }: { onAuthed: (id: Identity) => void }) {
     setBusy(true);
     setError(null);
     try {
-      const id =
-        mode === "login"
-          ? await api.login({ email, password })
-          : await api.signup({ email, display_name: displayName, password, org_name: orgName });
-      onAuthed(id);
+      if (mode === "login") await api.login({ email, password });
+      else await api.signup({ email, display_name: displayName, password, org_name: orgName });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Something went wrong");
+      setBusy(false);
+      return;
+    }
+    // Credentials were accepted — but only trust it if the session cookie actually
+    // round-tripped. Confirm via /me; otherwise we'd show a dead workspace where
+    // every request 401s (e.g. cookies blocked for this site). Honest-state.
+    try {
+      onAuthed(await api.me());
+    } catch {
+      setError(
+        "Signed in, but your browser didn't keep the session cookie. Enable cookies for this site (and leave private mode if the browser blocks them there), then try again.",
+      );
     } finally {
       setBusy(false);
     }
@@ -137,6 +147,14 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
   }, []);
 
   useEffect(refresh, [refresh]);
+
+  // If the session goes away while signed in (the in-memory store restarted, or
+  // the cookie was cleared), a stale 401 drops us back to login instead of
+  // leaving a workspace where every action silently fails.
+  useEffect(() => {
+    setUnauthorizedHandler(onLogout);
+    return () => setUnauthorizedHandler(null);
+  }, [onLogout]);
 
   async function create() {
     try {
@@ -204,6 +222,9 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   // Honest, non-error status: what a non-editing command actually did (e.g. a
   // dialog that v0 can't show, or "no change") — distinct from a hard error.
   const [status, setStatus] = useState<string | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  // Set when an edit is abandoned (Escape) so the blur it triggers doesn't commit.
+  const cancelEdit = useRef(false);
 
   const selRef = `${colLabel(sel.c)}${sel.r + 1}`;
 
@@ -249,22 +270,25 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   function select(r: number, c: number) {
     setSel({ r, c });
     loadCell(`${colLabel(c)}${r + 1}`);
+    gridRef.current?.focus();
   }
 
-  function startEdit(r: number, c: number) {
+  // Begin editing a cell. `seed` is the first character when editing starts by
+  // typing (spreadsheet behaviour: select a cell and type to overwrite it);
+  // omitted, editing opens on the cell's existing input (double-click / F2).
+  function startEdit(r: number, c: number, seed?: string) {
     setSel({ r, c });
-    setDraft(cellStr(grid?.inputs?.[r]?.[c]));
+    setDraft(seed !== undefined ? seed : cellStr(grid?.inputs?.[r]?.[c]));
     setEditing({ r, c });
   }
 
-  async function commit(r: number, c: number) {
-    setEditing(null);
+  async function writeCell(r: number, c: number, value: string) {
     const prev = cellStr(grid?.inputs?.[r]?.[c]);
     const ref = `${colLabel(c)}${r + 1}`;
-    if (draft === prev) return; // no change
+    if (value === prev) return; // no change
     setBusy(true);
     try {
-      const v = await api.setCell(workbook.id, 0, ref, draft, version);
+      const v = await api.setCell(workbook.id, 0, ref, value, version);
       setVersion(v);
       await load();
       await loadCell(ref);
@@ -272,6 +296,45 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
       onError(e instanceof ApiError ? `${ref}: ${e.message}` : String(e));
     } finally {
       setBusy(false);
+    }
+  }
+
+  // The single commit path: the editor's onBlur. Enter/Tab/click-away all blur the
+  // input, so edits commit exactly once (committing from both Enter and blur sent
+  // the write twice and the second raced the first into a version conflict).
+  async function commit(r: number, c: number) {
+    setEditing(null);
+    gridRef.current?.focus();
+    if (cancelEdit.current) {
+      cancelEdit.current = false;
+      return;
+    }
+    await writeCell(r, c, draft);
+  }
+
+  // Keyboard handling for a selected (non-editing) cell, so the grid behaves like
+  // a spreadsheet: arrows move, Enter/F2 edit, Delete/Backspace clear, and typing
+  // a printable character starts editing with that character.
+  function onGridKeyDown(e: React.KeyboardEvent) {
+    if (editing) return;
+    const { r, c } = sel;
+    const move = (dr: number, dc: number) => {
+      const nr = Math.min(VIEW_ROWS - 1, Math.max(0, r + dr));
+      const nc = Math.min(VIEW_COLS - 1, Math.max(0, c + dc));
+      if (nr !== r || nc !== c) select(nr, nc);
+    };
+    switch (e.key) {
+      case "ArrowUp": e.preventDefault(); move(-1, 0); break;
+      case "ArrowDown": e.preventDefault(); move(1, 0); break;
+      case "ArrowLeft": e.preventDefault(); move(0, -1); break;
+      case "ArrowRight": e.preventDefault(); move(0, 1); break;
+      case "Enter": case "F2": e.preventDefault(); startEdit(r, c); break;
+      case "Backspace": case "Delete": e.preventDefault(); writeCell(r, c, ""); break;
+      default:
+        if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          startEdit(r, c, e.key);
+        }
     }
   }
 
@@ -328,7 +391,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
         </span>
         {status && <span className="ribbon-status" title={status}>{status}</span>}
       </div>
-      <div className="gridscroll">
+      <div className="gridscroll" ref={gridRef} tabIndex={0} onKeyDown={onGridKeyDown}>
         <table className="sheet">
           <thead>
             <tr>
@@ -362,8 +425,14 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
                           onChange={(e) => setDraft(e.target.value)}
                           onBlur={() => commit(r, c)}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter") commit(r, c);
-                            else if (e.key === "Escape") setEditing(null);
+                            if (e.key === "Enter" || e.key === "Tab") {
+                              e.preventDefault();
+                              e.currentTarget.blur(); // commits via onBlur
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              cancelEdit.current = true;
+                              e.currentTarget.blur();
+                            }
                           }}
                         />
                       ) : (

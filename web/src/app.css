@@ -81,6 +81,7 @@ input {
 .sheethead { display: flex; align-items: baseline; gap: 0.8rem; padding: 0.8rem 1.2rem 0.4rem; }
 .sheethead h2 { margin: 0; font-size: 1.1rem; }
 .gridscroll { flex: 1; overflow: auto; padding: 0 1.2rem 1.2rem; }
+.gridscroll:focus { outline: none; }
 
 table.sheet { border-collapse: collapse; font-variant-numeric: tabular-nums; }
 table.sheet th,

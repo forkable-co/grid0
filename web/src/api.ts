@@ -60,6 +60,16 @@ export class ApiError extends Error {
   }
 }
 
+// Fired when an authenticated request comes back 401 — i.e. the session is gone
+// (the in-memory store was restarted, or the cookie never stuck). The app uses
+// this to drop back to the login screen instead of leaving a dead workspace
+// where every click silently fails. Auth endpoints are excluded: a failed
+// login/signup is reported by the form itself, not a session expiry.
+let onUnauthorized: (() => void) | null = null;
+export function setUnauthorizedHandler(h: (() => void) | null): void {
+  onUnauthorized = h;
+}
+
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method, credentials: "include" };
   if (body !== undefined) {
@@ -68,6 +78,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   }
   const res = await fetch(path, init);
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith("/v1/auth/")) onUnauthorized?.();
     let msg = res.statusText;
     try {
       const j = await res.json();
