@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
+import type { CSSProperties } from "react";
 import {
   ApiError,
   api,
+  type CellGridStyle,
   type CellInfo,
   type CellValue,
+  type EngineCmd,
   type GridData,
   type Identity,
   type Workbook,
@@ -29,6 +32,24 @@ function colLabel(n: number): string {
 function cellStr(v: CellValue | undefined): string {
   if (v === null || v === undefined) return "";
   return String(v);
+}
+
+// Translate a cell's compact engine style into CSS, so formatting applied via the
+// ribbon (bold, colour, fill, alignment, …) visibly takes effect in the grid.
+function cellCss(s: CellGridStyle | null | undefined): CSSProperties {
+  if (!s) return {};
+  const decoration = [s.u ? "underline" : "", s.s ? "line-through" : ""]
+    .filter(Boolean)
+    .join(" ");
+  return {
+    fontWeight: s.b ? 700 : undefined,
+    fontStyle: s.i ? "italic" : undefined,
+    textDecoration: decoration || undefined,
+    color: s.color,
+    background: s.fill,
+    textAlign: (s.h as CSSProperties["textAlign"]) || undefined,
+    whiteSpace: s.wrap ? "normal" : undefined,
+  };
 }
 
 export function App() {
@@ -179,6 +200,10 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   const [busy, setBusy] = useState(false);
   const [sel, setSel] = useState<{ r: number; c: number }>({ r: 0, c: 0 });
   const [cellInfo, setCellInfo] = useState<CellInfo | null>(null);
+  const [catalog, setCatalog] = useState<Record<string, EngineCmd>>({});
+  // Honest, non-error status: what a non-editing command actually did (e.g. a
+  // dialog that v0 can't show, or "no change") — distinct from a hard error.
+  const [status, setStatus] = useState<string | null>(null);
 
   const selRef = `${colLabel(sel.c)}${sel.r + 1}`;
 
@@ -201,12 +226,25 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     [workbook.id],
   );
 
+  // The live engine catalog decides which ribbon buttons are enabled; reload it
+  // after a change since enablement is state-dependent (e.g. Unhide, Unmerge).
+  const loadCatalog = useCallback(async () => {
+    try {
+      const list = await api.engineCommands(workbook.id);
+      setCatalog(Object.fromEntries(list.map((c) => [c.id, c])));
+    } catch {
+      /* leave the ribbon greyed if the catalog can't load */
+    }
+  }, [workbook.id]);
+
   useEffect(() => {
     setVersion(workbook.version);
     setSel({ r: 0, c: 0 });
+    setStatus(null);
     load();
     loadCell("A1");
-  }, [workbook.id, workbook.version, load, loadCell]);
+    loadCatalog();
+  }, [workbook.id, workbook.version, load, loadCell, loadCatalog]);
 
   function select(r: number, c: number) {
     setSel({ r, c });
@@ -237,20 +275,33 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     }
   }
 
-  // Run a wired ribbon command against the selected cell (via its `range` param),
-  // then refresh the grid + the active-cell state.
-  async function runCommand(command: string) {
+  // Run a ribbon command against the selected cell (via its `range` param), plus
+  // any picker-supplied params. Report the HONEST outcome: refresh on a real
+  // change; otherwise say what actually happened (a dialog v0 can't show, or no
+  // change) rather than implying success. A refusal shows the engine's guidance.
+  async function runCommand(command: string, params: Record<string, unknown> = {}) {
     setBusy(true);
+    setStatus(null);
     try {
-      const v = await api.applyCommand(
+      const { version: v, outcome } = await api.runEngine(
         workbook.id,
         command,
-        { range: selRef },
+        { range: selRef, ...params },
         version,
       );
       setVersion(v);
-      await load();
-      await loadCell(selRef);
+      if (outcome.changed) {
+        onError("");
+        await load();
+        await loadCell(selRef);
+        await loadCatalog();
+      } else if (!outcome.ok) {
+        setStatus(`${command}: ${outcome.message ?? "could not run here"}`);
+      } else if (outcome.ui.some((u) => u.startsWith("dialog"))) {
+        setStatus(`${command} opens a dialog — not available in v0 (server-side engine).`);
+      } else {
+        setStatus(`${command}: no change (view-only or needs the full app).`);
+      }
     } catch (e) {
       onError(e instanceof ApiError ? `${command}: ${e.message}` : String(e));
     } finally {
@@ -263,12 +314,19 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
 
   return (
     <div className="sheetwrap">
-      <Ribbon activeCell={selRef} cellInfo={cellInfo} busy={busy} onRun={runCommand} />
+      <Ribbon
+        activeCell={selRef}
+        cellInfo={cellInfo}
+        catalog={catalog}
+        busy={busy}
+        onRun={runCommand}
+      />
       <div className="sheethead">
         <h2>{workbook.title}</h2>
         <span className="muted small">
           {grid?.sheet ?? "…"} · {VIEW_RANGE} {busy && "· saving…"}
         </span>
+        {status && <span className="ribbon-status" title={status}>{status}</span>}
       </div>
       <div className="gridscroll">
         <table className="sheet">
@@ -295,6 +353,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
                       onClick={() => !isEditing && select(r, c)}
                       onDoubleClick={() => startEdit(r, c)}
                       className={`${isEditing ? "editing" : ""}${isSel ? " selected" : ""}`}
+                      style={isEditing ? undefined : cellCss(grid?.styles?.[r]?.[c])}
                     >
                       {isEditing ? (
                         <input
