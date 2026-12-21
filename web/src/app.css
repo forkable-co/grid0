@@ -125,6 +125,8 @@ table.sheet .corner {
   text-align: center;
   position: sticky;
 }
+/* Clickable column / row headers (select the line; right-click to insert/delete). */
+table.sheet thead th.colhdr, table.sheet .rownum { cursor: pointer; }
 /* Drag handles straddling the header border; they sit above the sticky headers
    (which are positioned, so these absolute children anchor to them). */
 table.sheet .col-resize {
@@ -265,6 +267,20 @@ table.sheet th.selhdr { background: #dfeee8; color: var(--accent); }
 .ribbon-menu.menu-right { left: auto; right: 0; }
 /* A full-viewport catcher so a click outside the open menu closes it. */
 .menu-backdrop { position: fixed; inset: 0; z-index: 40; }
+/* Header right-click menu (Insert/Delete row/column), placed at the cursor. */
+.header-menu {
+  position: fixed;
+  z-index: 50;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+  padding: 4px;
+  min-width: 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
 .download-btn { border: 1px solid var(--line); border-radius: 6px; padding: 0.25rem 0.6rem; background: var(--panel); color: var(--text); font: inherit; font-size: 0.85rem; cursor: pointer; }
 .download-btn:hover { background: #eef6f2; }
 .ribbon-swatches {
