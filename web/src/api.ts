@@ -223,5 +223,7 @@ export interface GridData {
 
 export interface InspectData {
   sheets: { name: string }[];
+  // Index of the engine's active sheet (a sheet op like insert can change it).
+  activeSheet?: number;
   selection?: unknown;
 }
