@@ -75,6 +75,9 @@ jobs:
       database_url: "postgres://grid0_app:grid0_app@localhost:5432/grid0"
       role_setup_sql: "db/init/01-app-role.sql"
       integration: true
+      # Licence gate folded in (was a separate `license` job / runner). manifests
+      # defaults to Cargo.toml.
+      license_config: deny.toml
 
   web:
     needs: changes
@@ -82,12 +85,3 @@ jobs:
     uses: forkable-co/0-common-actions/.github/workflows/web-ci.yml@main
     with:
       build_script: build
-
-  license:
-    needs: changes
-    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
-    uses: forkable-co/0-common-actions/.github/workflows/license-ci.yml@main
-    with:
-      manifests: |
-        Cargo.toml
-      config: deny.toml
