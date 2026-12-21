@@ -62,7 +62,7 @@ async fn main() -> anyhow::Result<()> {
     let store: std::sync::Arc<dyn store::WorkbookStore> =
         std::sync::Arc::new(store::pg::PgStore::new(pool.clone()));
 
-    let sessions = routes::session_layer(cfg.secure_cookies);
+    let sessions = routes::session_layer(&pool, cfg.secure_cookies).await?;
     let app = routes::router(pool, store, sessions, &cfg.web_dist);
 
     let listener = tokio::net::TcpListener::bind(&cfg.bind_addr)

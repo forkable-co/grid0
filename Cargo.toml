@@ -40,12 +40,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
 async-trait = "0.1"
-# tower-sessions 0.14 = the axum-0.8-compatible line (axum-core 0.5). We do NOT use
+# tower-sessions 0.15 = the axum-0.8-compatible line (axum-core 0.5). We do NOT use
 # zero-auth's `session` feature — it pins tower-sessions 0.13 (axum 0.7), whose
 # `Session` can't be an axum-0.8 extractor. We keep zero-auth's hash/verify/lockout
-# and inline the tiny session get/set in auth.rs. The in-memory store is used for
-# now; a Postgres session store compatible with sqlx 0.9 is the follow-up.
-tower-sessions = "0.14"
+# and inline the tiny session get/set in auth.rs. Sessions are persisted in Postgres
+# (tower-sessions-sqlx-store) so logins survive a restart and span replicas.
+tower-sessions = "0.15"
+# Postgres-backed session store (sqlx 0.9). Creates its own `tower_sessions.session`
+# table in a separate schema — infra keyed by session id, not tenant data.
+tower-sessions-sqlx-store = { version = "0.16", features = ["postgres"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # OpenAPI: derive the spec from the handler/type annotations (MIT/Apache-2.0).

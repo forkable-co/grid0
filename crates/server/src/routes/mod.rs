@@ -14,9 +14,11 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect};
 use axum::routing::{get, post};
+use anyhow::Context;
 use sqlx::PgPool;
 use tower_http::services::ServeDir;
-use tower_sessions::{MemoryStore, SessionManagerLayer};
+use tower_sessions::{ExpiredDeletion, SessionManagerLayer};
+use tower_sessions_sqlx_store::PostgresStore;
 
 const MAX_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
 
@@ -38,20 +40,42 @@ pub struct AppState {
     pub authz: crate::authz::AuthzCache,
 }
 
-/// Build the session-manager layer.
+/// Build the session-manager layer over a Postgres-backed store.
 ///
-/// Uses an in-memory store: sessions are per-process and lost on restart — fine
-/// for a single-process deployment. A Postgres-backed store (survives restart,
-/// shared across replicas) is blocked on a session store compatible with
-/// sqlx 0.9; see the note in the workspace `Cargo.toml`.
-pub fn session_layer(secure_cookies: bool) -> SessionManagerLayer<MemoryStore> {
-    SessionManagerLayer::new(MemoryStore::default()).with_secure(secure_cookies)
+/// Sessions live in Postgres (its own `tower_sessions.session` table, created
+/// here), so a login survives a server restart and is shared across replicas —
+/// unlike the in-memory store, where every restart logged everyone out. The
+/// table holds only session id → payload (no tenant data), so it needs no RLS.
+pub async fn session_layer(
+    pool: &PgPool,
+    secure_cookies: bool,
+) -> anyhow::Result<SessionManagerLayer<PostgresStore>> {
+    let store = PostgresStore::new(pool.clone());
+    store
+        .migrate()
+        .await
+        .context("creating the session store table")?;
+
+    // Sweep expired sessions so the table doesn't grow without bound. One
+    // best-effort background loop per process; the delete is idempotent, so
+    // overlapping sweeps across replicas are harmless.
+    let reaper = store.clone();
+    tokio::spawn(async move {
+        if let Err(e) = reaper
+            .continuously_delete_expired(tokio::time::Duration::from_secs(600))
+            .await
+        {
+            tracing::warn!("session store expiry sweep stopped: {e}");
+        }
+    });
+
+    Ok(SessionManagerLayer::new(store).with_secure(secure_cookies))
 }
 
 pub fn router(
     pool: PgPool,
     store: std::sync::Arc<dyn crate::store::WorkbookStore>,
-    sessions: SessionManagerLayer<MemoryStore>,
+    sessions: SessionManagerLayer<PostgresStore>,
     web_dist: &str,
 ) -> Router {
     let state = AppState {
