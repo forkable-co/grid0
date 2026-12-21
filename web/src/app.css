@@ -99,7 +99,8 @@ input {
 .sheettab-add:hover:not(:disabled) { background: #e7edf3; color: var(--text); }
 .sheettab-add:disabled { opacity: 0.5; cursor: default; }
 
-table.sheet { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+table.sheet { border-collapse: collapse; font-variant-numeric: tabular-nums; user-select: none; }
+table.sheet td input { user-select: text; }
 table.sheet th,
 table.sheet td {
   border: 1px solid var(--line);
@@ -133,7 +134,8 @@ table.sheet td input {
   padding: 1px 5px;
   outline: none;
 }
-table.sheet td.selected { outline: 2px solid var(--accent); outline-offset: -2px; }
+table.sheet td.in-range { background: rgba(31, 122, 90, 0.1); }
+table.sheet td.selected { outline: 2px solid var(--accent); outline-offset: -2px; position: relative; z-index: 1; }
 table.sheet th.selhdr { background: #dfeee8; color: var(--accent); }
 
 /* Ribbon — styled after word0's .ribbon-* chrome. */

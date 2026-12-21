@@ -226,6 +226,9 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [sel, setSel] = useState<{ r: number; c: number }>({ r: 0, c: 0 });
+  // The fixed corner of the selection; `sel` is the moving/active corner. Equal to
+  // `sel` for a single-cell selection.
+  const [anchor, setAnchor] = useState<{ r: number; c: number }>({ r: 0, c: 0 });
   const [cellInfo, setCellInfo] = useState<CellInfo | null>(null);
   const [catalog, setCatalog] = useState<Record<string, EngineCmd>>({});
   // Honest, non-error status: what a non-editing command actually did (e.g. a
@@ -234,6 +237,8 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   const gridRef = useRef<HTMLDivElement>(null);
   // Set when an edit is abandoned (Escape) so the blur it triggers doesn't commit.
   const cancelEdit = useRef(false);
+  // True while the mouse is dragging out a selection.
+  const selecting = useRef(false);
   // Which sheet the grid views/edits, and the workbook's sheet list (for the tabs).
   const [activeSheet, setActiveSheet] = useState(0);
   const [sheets, setSheets] = useState<{ name: string }[]>([]);
@@ -248,6 +253,14 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
 
   const selRef = `${colLabel(sel.c)}${sel.r + 1}`;
   const range = viewRange(dims.rows, dims.cols);
+  // The selection rectangle (bounding box of anchor + active cell).
+  const r0 = Math.min(anchor.r, sel.r);
+  const r1 = Math.max(anchor.r, sel.r);
+  const c0 = Math.min(anchor.c, sel.c);
+  const c1 = Math.max(anchor.c, sel.c);
+  const multi = r0 !== r1 || c0 !== c1;
+  // What ribbon commands act on: the whole rectangle when multi-cell, else the cell.
+  const selRange = multi ? `${colLabel(c0)}${r0 + 1}:${colLabel(c1)}${r1 + 1}` : selRef;
 
   const load = useCallback(async () => {
     try {
@@ -304,10 +317,20 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   // Reset the selection when the viewed sheet/workbook changes.
   useEffect(() => {
     setSel({ r: 0, c: 0 });
+    setAnchor({ r: 0, c: 0 });
     setEditing(null);
     setStatus(null);
     loadCell("A1");
   }, [workbook.id, activeSheet, loadCell]);
+
+  // A selection drag ends wherever the mouse is released, even outside the grid.
+  useEffect(() => {
+    const end = () => {
+      selecting.current = false;
+    };
+    window.addEventListener("mouseup", end);
+    return () => window.removeEventListener("mouseup", end);
+  }, []);
 
   // Fetch the grid whenever the sheet or the loaded window changes (load closes
   // over `range`, so growing the window re-fetches without touching the selection).
@@ -327,10 +350,18 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     if (!editing) setFbValue(cellStr(grid?.inputs?.[sel.r]?.[sel.c]));
   }, [sel, grid, editing]);
 
-  function select(r: number, c: number) {
+  // Move the active cell. `extend` keeps the anchor (growing the selection);
+  // otherwise the selection collapses to this single cell.
+  function select(r: number, c: number, extend = false) {
     setSel({ r, c });
+    if (!extend) setAnchor({ r, c });
     loadCell(`${colLabel(c)}${r + 1}`);
     gridRef.current?.focus();
+  }
+
+  // Extend the selection to a cell during a drag — visual only (no per-cell fetch).
+  function dragTo(r: number, c: number) {
+    if (selecting.current) setSel({ r, c });
   }
 
   // Begin editing a cell. `seed` is the first character when editing starts by
@@ -425,7 +456,9 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   function onGridKeyDown(e: React.KeyboardEvent) {
     if (editing) return;
     const { r, c } = sel;
-    const move = (dr: number, dc: number) => {
+    // `extend` (Shift) grows the selection from the anchor instead of moving a
+    // single-cell selection.
+    const move = (dr: number, dc: number, extend: boolean) => {
       const nr = Math.min(MAX_ROWS - 1, Math.max(0, r + dr));
       const nc = Math.min(MAX_COLS - 1, Math.max(0, c + dc));
       if (nr === r && nc === c) return;
@@ -435,15 +468,19 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
         rows: nr >= d.rows ? Math.min(MAX_ROWS, d.rows + GROW_ROWS) : d.rows,
         cols: nc >= d.cols ? Math.min(MAX_COLS, d.cols + GROW_COLS) : d.cols,
       }));
-      select(nr, nc);
+      select(nr, nc, extend);
     };
     switch (e.key) {
-      case "ArrowUp": e.preventDefault(); move(-1, 0); break;
-      case "ArrowDown": e.preventDefault(); move(1, 0); break;
-      case "ArrowLeft": e.preventDefault(); move(0, -1); break;
-      case "ArrowRight": e.preventDefault(); move(0, 1); break;
+      case "ArrowUp": e.preventDefault(); move(-1, 0, e.shiftKey); break;
+      case "ArrowDown": e.preventDefault(); move(1, 0, e.shiftKey); break;
+      case "ArrowLeft": e.preventDefault(); move(0, -1, e.shiftKey); break;
+      case "ArrowRight": e.preventDefault(); move(0, 1, e.shiftKey); break;
       case "Enter": case "F2": e.preventDefault(); startEdit(r, c); break;
-      case "Backspace": case "Delete": e.preventDefault(); writeCell(r, c, ""); break;
+      case "Backspace": case "Delete":
+        e.preventDefault();
+        if (multi) runCommand("edit.clearContents");
+        else writeCell(r, c, "");
+        break;
       default:
         if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault();
@@ -474,7 +511,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
       const { version: v, outcome } = await api.runEngine(
         workbook.id,
         command,
-        { range: selRef, ...params },
+        { range: selRange, ...params },
         version,
       );
       setVersion(v);
@@ -562,13 +599,24 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
                 {cols.map((_, c) => {
                   const isEditing = editing?.r === r && editing?.c === c;
                   const isSel = sel.r === r && sel.c === c;
+                  const inRange = multi && !isSel && r >= r0 && r <= r1 && c >= c0 && c <= c1;
                   return (
                     <td
                       key={c}
                       ref={isSel ? selCellRef : undefined}
-                      onClick={() => !isEditing && select(r, c)}
+                      onMouseDown={(e) => {
+                        if (isEditing) return;
+                        selecting.current = true;
+                        // Shift keeps the anchor (extend); otherwise start fresh.
+                        select(r, c, e.shiftKey);
+                      }}
+                      onMouseEnter={() => dragTo(r, c)}
+                      onMouseUp={() => {
+                        selecting.current = false;
+                        loadCell(`${colLabel(c)}${r + 1}`); // active cell after a drag
+                      }}
                       onDoubleClick={() => startEdit(r, c)}
-                      className={`${isEditing ? "editing" : ""}${isSel ? " selected" : ""}`}
+                      className={`${isEditing ? "editing" : ""}${isSel ? " selected" : ""}${inRange ? " in-range" : ""}`}
                       style={isEditing ? undefined : cellCss(grid?.styles?.[r]?.[c])}
                     >
                       {isEditing ? (
