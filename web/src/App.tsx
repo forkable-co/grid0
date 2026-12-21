@@ -168,6 +168,8 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
     return () => setUnauthorizedHandler(null);
   }, [onLogout]);
 
+  const fileInput = useRef<HTMLInputElement>(null);
+
   async function create() {
     try {
       const n = workbooks.length + 1;
@@ -176,6 +178,21 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
       setActive(wb);
     } catch (e) {
       setError(String(e));
+    }
+  }
+
+  // Import a chosen spreadsheet file as a new workbook, then open it.
+  async function onImportFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // let the same file be chosen again later
+    if (!file) return;
+    setError(null);
+    try {
+      const wb = await api.importWorkbook(file);
+      refresh();
+      setActive(wb);
+    } catch (err) {
+      setError(err instanceof ApiError ? `Import failed: ${err.message}` : String(err));
     }
   }
 
@@ -190,6 +207,14 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
         <span className="brand">grid0</span>
         <span className="muted small">org {identity.tenant_id.slice(0, 8)}</span>
         <span className="spacer" />
+        <input
+          ref={fileInput}
+          type="file"
+          accept=".xlsx,.xls,.xlsb,.xlsm,.ods,.csv,.tsv,.json,.html"
+          style={{ display: "none" }}
+          onChange={onImportFile}
+        />
+        <button onClick={() => fileInput.current?.click()}>Import</button>
         <button onClick={create}>New workbook</button>
         <button className="link" onClick={logout}>
           Sign out

@@ -105,6 +105,27 @@ export const api = {
   listWorkbooks: () => req<Workbook[]>("GET", "/v1/workbooks"),
   createWorkbook: (title: string, format = "xlsx") =>
     req<Workbook>("POST", "/v1/workbooks", { title, format }),
+  // Import a spreadsheet file (xlsx/csv/ods/…) as a new workbook. The format is
+  // taken from the filename; the raw bytes are the body (not JSON).
+  importWorkbook: async (file: File): Promise<Workbook> => {
+    const res = await fetch(`/v1/workbooks/import?filename=${encodeURIComponent(file.name)}`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/octet-stream" },
+      body: file,
+    });
+    if (!res.ok) {
+      let msg = res.statusText;
+      try {
+        const j = await res.json();
+        msg = (j && (j.message || j.error)) || msg;
+      } catch {
+        /* non-JSON error body */
+      }
+      throw new ApiError(res.status, msg);
+    }
+    return res.json() as Promise<Workbook>;
+  },
   getWorkbook: (id: string) => req<Workbook>("GET", `/v1/workbooks/${id}`),
 
   // Run a command against a workbook; returns the (possibly bumped) version + result.
