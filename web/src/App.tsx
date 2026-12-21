@@ -267,8 +267,10 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   const cancelEdit = useRef(false);
   // True while the mouse is dragging out a selection.
   const selecting = useRef(false);
-  // An in-app clipboard: the raw inputs of a copied block (lost on reload).
+  // An in-app clipboard: the raw inputs of a copied block (lost on reload). When
+  // the block was cut, `cutSource` is the range it came from, cleared on paste.
   const [clipboard, setClipboard] = useState<CellValue[][] | null>(null);
+  const [cutSource, setCutSource] = useState<string | null>(null);
   // Which sheet the grid views/edits, and the workbook's sheet list (for the tabs).
   const [activeSheet, setActiveSheet] = useState(0);
   const [sheets, setSheets] = useState<{ name: string }[]>([]);
@@ -495,20 +497,37 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     await writeCell(r, c, draft);
   }
 
-  // Copy the selection's raw inputs into the in-app clipboard (a 2D block).
-  function copySelection() {
+  // The selection's raw inputs as a 2D block.
+  function selectionBlock(): CellValue[][] {
     const block: CellValue[][] = [];
     for (let rr = r0; rr <= r1; rr++) {
       const row: CellValue[] = [];
       for (let cc = c0; cc <= c1; cc++) row.push(grid?.inputs?.[rr]?.[cc] ?? "");
       block.push(row);
     }
+    return block;
+  }
+
+  // Copy into the in-app clipboard. A plain copy cancels any pending cut.
+  function copySelection() {
+    const block = selectionBlock();
     setClipboard(block);
+    setCutSource(null);
     setStatus(`Copied ${block.length}×${block[0]?.length ?? 0}`);
   }
 
-  // Paste the clipboard block with the active cell as its top-left, in one
-  // range.setValues command. Grows the window to fit and selects what was pasted.
+  // Cut: copy, and remember the source so paste can clear it.
+  function cutSelection() {
+    const block = selectionBlock();
+    setClipboard(block);
+    setCutSource(selRange);
+    setStatus(`Cut ${block.length}×${block[0]?.length ?? 0}`);
+  }
+
+  // Paste the clipboard block with the active cell as its top-left, via one
+  // range.setValues; for a cut, clear the source in a second write threaded on the
+  // returned version (so the two writes don't race into a conflict). Grows the
+  // window to fit and selects what was pasted.
   async function pasteClipboard() {
     if (!clipboard || clipboard.length === 0) return;
     const h = clipboard.length;
@@ -516,6 +535,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     if (w === 0) return;
     const or = sel.r;
     const oc = sel.c;
+    const origin = `${colLabel(oc)}${or + 1}`;
     const er = Math.min(MAX_ROWS - 1, or + h - 1);
     const ec = Math.min(MAX_COLS - 1, oc + w - 1);
     setDims((d) => ({
@@ -524,10 +544,30 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     }));
     setAnchor({ r: or, c: oc });
     setSel({ r: er, c: ec });
-    await runCommand("range.setValues", {
-      range: `${colLabel(oc)}${or + 1}`,
-      values: clipboard,
-    });
+    setBusy(true);
+    setStatus(null);
+    try {
+      const paste = await api.runEngine(workbook.id, "range.setValues", { range: origin, values: clipboard }, version);
+      let v = paste.version;
+      if (!paste.outcome.ok) {
+        setStatus(`paste: ${paste.outcome.message ?? "could not paste here"}`);
+        setVersion(v);
+        return;
+      }
+      if (cutSource) {
+        const cleared = await api.runEngine(workbook.id, "edit.clearContents", { range: cutSource }, v);
+        v = cleared.version;
+        setCutSource(null);
+      }
+      setVersion(v);
+      onError("");
+      await load();
+      await loadCell(origin);
+    } catch (e) {
+      onError(e instanceof ApiError ? `paste: ${e.message}` : String(e));
+    } finally {
+      setBusy(false);
+    }
   }
 
   // Keyboard handling for a selected (non-editing) cell, so the grid behaves like
@@ -538,6 +578,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const k = e.key.toLowerCase();
       if (k === "c") { e.preventDefault(); copySelection(); return; }
+      if (k === "x") { e.preventDefault(); cutSelection(); return; }
       if (k === "v") { e.preventDefault(); pasteClipboard(); return; }
     }
     const { r, c } = sel;
