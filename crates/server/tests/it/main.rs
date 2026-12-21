@@ -123,6 +123,62 @@ async fn cannot_write_another_tenants_id() {
     assert!(res.is_err(), "RLS must reject writing another tenant's id");
 }
 
+// The undo/redo snapshot table carries tenant data (workbook bytes), so it must
+// be tenant-isolated exactly like `workbooks`: a row written under tenant A is
+// invisible to tenant B, and B cannot stamp a row with A's id.
+#[tokio::test]
+#[ignore = "needs Postgres as the NOSUPERUSER app role"]
+async fn workbook_history_is_tenant_isolated() {
+    let pool = setup().await;
+    let a = new_tenant(&pool, "hist-a").await;
+    let b = new_tenant(&pool, "hist-b").await;
+
+    // A workbook and one undo snapshot for A.
+    let mut tx = begin_tenant(&pool, a).await.expect("begin_tenant");
+    let wb: Uuid = sqlx::query_scalar(
+        "insert into workbooks (tenant_id, title, format, byte_len, sheet_count, bytes) \
+         values ($1, 'A', 'xlsx', 2, 1, $2) returning id",
+    )
+    .bind(a)
+    .bind(&b"v0"[..])
+    .fetch_one(&mut *tx)
+    .await
+    .expect("insert workbook");
+    sqlx::query(
+        "insert into workbook_history (tenant_id, workbook_id, redo, seq, bytes, sheet_count, label) \
+         values ($1, $2, false, 1, $3, 1, 'cell.set')",
+    )
+    .bind(a)
+    .bind(wb)
+    .bind(&b"v0"[..])
+    .execute(&mut *tx)
+    .await
+    .expect("insert history");
+    tx.commit().await.expect("commit");
+
+    // B sees no history rows (RLS alone — no tenant filter in the SQL).
+    let mut tx = begin_tenant(&pool, b).await.expect("begin_tenant");
+    let b_count: i64 = sqlx::query_scalar("select count(*) from workbook_history")
+        .fetch_one(&mut *tx)
+        .await
+        .expect("count");
+    tx.commit().await.expect("commit");
+    assert_eq!(b_count, 0, "tenant B must not see tenant A's history");
+
+    // B cannot write a history row stamped for A (USING doubles as WITH CHECK).
+    let mut tx = begin_tenant(&pool, b).await.expect("begin_tenant");
+    let res = sqlx::query(
+        "insert into workbook_history (tenant_id, workbook_id, redo, seq, bytes, sheet_count, label) \
+         values ($1, $2, false, 2, $3, 1, 'evil')",
+    )
+    .bind(a)
+    .bind(wb)
+    .bind(&b"x"[..])
+    .execute(&mut *tx)
+    .await;
+    assert!(res.is_err(), "RLS must reject writing another tenant's history id");
+}
+
 async fn new_user(pool: &PgPool, email: &str) -> Uuid {
     sqlx::query_scalar(
         "insert into users (email, display_name, password_hash) values ($1, $1, 'x') returning id",

@@ -556,6 +556,96 @@
           }
         }
       }
+    },
+    "/v1/workbooks/{id}/redo": {
+      "post": {
+        "tags": [
+          "workbooks"
+        ],
+        "summary": "`POST /v1/workbooks/{id}/redo` — redo the last undone edit. The mirror of undo.",
+        "operationId": "redo",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "New version + history flags (changed=false if nothing to redo)"
+          },
+          "403": {
+            "description": "Caller lacks edit"
+          },
+          "404": {
+            "description": "Not found or not viewable"
+          },
+          "409": {
+            "description": "Stale expected_version (concurrent write)"
+          }
+        }
+      }
+    },
+    "/v1/workbooks/{id}/undo": {
+      "post": {
+        "tags": [
+          "workbooks"
+        ],
+        "summary": "`POST /v1/workbooks/{id}/undo` — undo the last edit (restore the previous\nsnapshot). A write, so it needs `edit` and bumps `version`.",
+        "operationId": "undo",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HistoryReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "New version + history flags (changed=false if nothing to undo)"
+          },
+          "403": {
+            "description": "Caller lacks edit"
+          },
+          "404": {
+            "description": "Not found or not viewable"
+          },
+          "409": {
+            "description": "Stale expected_version (concurrent write)"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -694,6 +784,20 @@
           }
         }
       },
+      "HistoryReq": {
+        "type": "object",
+        "description": "Body of an undo/redo: the optimistic-concurrency guard, as a writing command.",
+        "properties": {
+          "expected_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The `version` the client last read; absent = unconditional. A stale value\nis rejected 409, exactly like a writing command."
+          }
+        }
+      },
       "LoginReq": {
         "type": "object",
         "required": [
@@ -767,12 +871,21 @@
           "byte_len",
           "sheet_count",
           "created_at",
-          "version"
+          "version",
+          "can_undo",
+          "can_redo"
         ],
         "properties": {
           "byte_len": {
             "type": "integer",
             "format": "int32"
+          },
+          "can_redo": {
+            "type": "boolean"
+          },
+          "can_undo": {
+            "type": "boolean",
+            "description": "Whether the workbook has an edit to undo / redo (drives the buttons)."
           },
           "created_at": {
             "type": "string"

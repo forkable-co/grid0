@@ -13,6 +13,7 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use axum::Json;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sqlx::Row;
 use tower_sessions::Session;
 use uuid::Uuid;
@@ -24,7 +25,7 @@ use crate::commands::WorkbookCtx;
 use crate::error::{AppError, Result};
 use crate::format;
 use crate::routes::AppState;
-use crate::store::WorkbookSummary;
+use crate::store::{HistoryMove, WorkbookSummary};
 
 /// A workbook's metadata, as the API returns it.
 #[derive(Serialize, utoipa::ToSchema)]
@@ -36,6 +37,9 @@ pub struct WorkbookDto {
     pub sheet_count: i32,
     pub created_at: String,
     pub version: i64,
+    /// Whether the workbook has an edit to undo / redo (drives the buttons).
+    pub can_undo: bool,
+    pub can_redo: bool,
 }
 
 impl From<WorkbookSummary> for WorkbookDto {
@@ -48,6 +52,8 @@ impl From<WorkbookSummary> for WorkbookDto {
             sheet_count: s.sheet_count,
             created_at: s.created_at,
             version: s.version,
+            can_undo: s.can_undo,
+            can_redo: s.can_redo,
         }
     }
 }
@@ -124,6 +130,9 @@ async fn insert_workbook(
         sheet_count,
         created_at: row.get("created_at"),
         version: row.get("version"),
+        // A brand-new workbook has no edits yet.
+        can_undo: false,
+        can_redo: false,
     })
 }
 
@@ -247,6 +256,95 @@ pub async fn get_one(
         .await?
         .ok_or(AppError::NotFound)?;
     Ok(Json(summary.into()))
+}
+
+/// Body of an undo/redo: the optimistic-concurrency guard, as a writing command.
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct HistoryReq {
+    /// The `version` the client last read; absent = unconditional. A stale value
+    /// is rejected 409, exactly like a writing command.
+    #[serde(default)]
+    pub expected_version: Option<i64>,
+}
+
+/// `POST /v1/workbooks/{id}/undo` — undo the last edit (restore the previous
+/// snapshot). A write, so it needs `edit` and bumps `version`.
+#[utoipa::path(
+    post, path = "/v1/workbooks/{id}/undo", tag = "workbooks",
+    params(("id" = Uuid, Path, description = "Workbook id")),
+    request_body = HistoryReq,
+    responses(
+        (status = 200, description = "New version + history flags (changed=false if nothing to undo)"),
+        (status = 403, description = "Caller lacks edit"),
+        (status = 404, description = "Not found or not viewable"),
+        (status = 409, description = "Stale expected_version (concurrent write)"),
+    ),
+)]
+pub async fn undo(
+    State(st): State<AppState>,
+    session: Session,
+    Path(id): Path<Uuid>,
+    Json(req): Json<HistoryReq>,
+) -> Result<Json<Value>> {
+    history_op(&st, &session, id, req, false).await
+}
+
+/// `POST /v1/workbooks/{id}/redo` — redo the last undone edit. The mirror of undo.
+#[utoipa::path(
+    post, path = "/v1/workbooks/{id}/redo", tag = "workbooks",
+    params(("id" = Uuid, Path, description = "Workbook id")),
+    request_body = HistoryReq,
+    responses(
+        (status = 200, description = "New version + history flags (changed=false if nothing to redo)"),
+        (status = 403, description = "Caller lacks edit"),
+        (status = 404, description = "Not found or not viewable"),
+        (status = 409, description = "Stale expected_version (concurrent write)"),
+    ),
+)]
+pub async fn redo(
+    State(st): State<AppState>,
+    session: Session,
+    Path(id): Path<Uuid>,
+    Json(req): Json<HistoryReq>,
+) -> Result<Json<Value>> {
+    history_op(&st, &session, id, req, true).await
+}
+
+/// Shared undo (`redo = false`) / redo (`redo = true`) handler: authorize `edit`,
+/// run the store's history move, and report the new version with the `canUndo` /
+/// `canRedo` flags (and `changed=false` when the stack was empty).
+async fn history_op(
+    st: &AppState,
+    session: &Session,
+    id: Uuid,
+    req: HistoryReq,
+    redo: bool,
+) -> Result<Json<Value>> {
+    let user = require_user(session).await?;
+    require_perm(st, user.tenant_id, user.user_id, id, authz::EDIT).await?;
+    let outcome = if redo {
+        st.store.redo(user.tenant_id, id, req.expected_version).await?
+    } else {
+        st.store.undo(user.tenant_id, id, req.expected_version).await?
+    };
+    match outcome {
+        HistoryMove::Ok { version, label, flags } => Ok(Json(json!({
+            "version": version,
+            "changed": true,
+            "label": label,
+            "can_undo": flags.can_undo,
+            "can_redo": flags.can_redo,
+        }))),
+        HistoryMove::Empty { version, flags } => Ok(Json(json!({
+            "version": version,
+            "changed": false,
+            "can_undo": flags.can_undo,
+            "can_redo": flags.can_redo,
+        }))),
+        HistoryMove::Conflict => Err(AppError::Conflict(
+            "workbook was modified by another write; re-read and retry",
+        )),
+    }
 }
 
 /// `GET /v1/workbooks/{id}/raw` — the workbook's stored bytes, in its stored format.

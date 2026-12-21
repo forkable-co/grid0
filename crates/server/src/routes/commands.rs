@@ -26,7 +26,7 @@ use crate::authz;
 use crate::commands::{registry, WorkbookCtx};
 use crate::error::{AppError, Result};
 use crate::routes::AppState;
-use crate::store::{WorkbookBody, Written};
+use crate::store::{UndoSnapshot, WorkbookBody, Written};
 
 /// OpenAPI mirror of `zero_command::CommandMeta` (an external type that cannot
 /// derive `ToSchema` here), so the catalog's shape is in the published contract.
@@ -148,7 +148,22 @@ pub async fn run_command(
 
     let wb = crate::format::read(&stored.format, &stored.bytes)
         .map_err(|_| AppError::Internal(anyhow::anyhow!("stored workbook failed to parse")))?;
+    // Capture the pre-edit sheet count for the undo snapshot before `wb` moves into
+    // the engine session.
+    let pre_sheet_count = wb.sheets.len() as i32;
     let ctx = WorkbookCtx::open(&stored.format, wb, &stored.title);
+
+    // The history label names what an undo would reverse. For the catch-all
+    // `engine.execute` that is the wrapped engine command, not the bridge itself.
+    let label = if req.command == "engine.execute" {
+        req.params
+            .get("command")
+            .and_then(Value::as_str)
+            .unwrap_or("engine.execute")
+            .to_string()
+    } else {
+        req.command.clone()
+    };
 
     let result = reg
         .dispatch(&ctx, &req.command, req.params, can_edit)
@@ -168,7 +183,8 @@ pub async fn run_command(
 
     // The store's write is optimistic (guarded on `stored.version`), so a
     // concurrent write that landed since the read is a clean 409, not a clobber.
-    let version = if writes && changed {
+    // A changed write also records the pre-edit bytes for undo (one transaction).
+    if writes && changed {
         let out = ctx
             .serialize()
             .map_err(|e| AppError::Internal(anyhow::anyhow!("re-serialize failed: {e:?}")))?;
@@ -177,18 +193,29 @@ pub async fn run_command(
             sheet_count: ctx.sheet_count(),
             version: stored.version + 1,
         };
-        match st.store.write(user.tenant_id, id, body, stored.version).await? {
+        let undo = UndoSnapshot {
+            bytes: &stored.bytes,
+            sheet_count: pre_sheet_count,
+            label: &label,
+        };
+        let version = match st
+            .store
+            .write_edit(user.tenant_id, id, body, stored.version, undo)
+            .await?
+        {
             Written::Ok(v) => v,
             Written::Conflict => {
                 return Err(AppError::Conflict(
                     "workbook was modified by another write; re-read and retry",
                 ));
             }
-        }
-    } else {
-        stored.version
-    };
-    Ok(Json(json!({ "version": version, "result": result })))
+        };
+        // After an edit there is always something to undo and nothing to redo.
+        return Ok(Json(
+            json!({ "version": version, "result": result, "can_undo": true, "can_redo": false }),
+        ));
+    }
+    Ok(Json(json!({ "version": stored.version, "result": result })))
 }
 
 pub(crate) fn map_cmd_err(e: CommandError) -> AppError {
