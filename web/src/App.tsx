@@ -29,6 +29,9 @@ function viewRange(rows: number, cols: number): string {
   return `A1:${colLabel(cols - 1)}${rows}`;
 }
 
+// Formats the server's download endpoint can export to (the round-trippable set).
+const EXPORT_FORMATS = ["xlsx", "csv", "tsv", "json", "html"] as const;
+
 function colLabel(n: number): string {
   let s = "";
   let x = n;
@@ -247,6 +250,8 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   // Which tab is being renamed inline, and the draft name.
   const [renaming, setRenaming] = useState<number | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  // Whether the Download (export) menu is open.
+  const [exportOpen, setExportOpen] = useState(false);
   // The loaded window (grows lazily); the selected cell is kept scrolled into view.
   const [dims, setDims] = useState({ rows: INIT_ROWS, cols: INIT_COLS });
   const selCellRef = useRef<HTMLTableCellElement>(null);
@@ -431,6 +436,19 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     setStatus(null);
   }
 
+  // Download the workbook in a chosen format. The server converts from the stored
+  // xlsx via the engine codecs; a same-origin <a download> carries the session
+  // cookie and names the file after the workbook.
+  function download(format: string) {
+    const a = document.createElement("a");
+    a.href = `/v1/workbooks/${workbook.id}/download?format=${format}`;
+    a.download = `${workbook.title}.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setExportOpen(false);
+  }
+
   // Commit the formula bar's text to the selected cell, then return focus to the grid.
   function commitFormulaBar() {
     writeCell(sel.r, sel.c, fbValue);
@@ -559,6 +577,29 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
           {grid?.sheet ?? "…"} · {range} {busy && "· saving…"}
         </span>
         {status && <span className="ribbon-status" title={status}>{status}</span>}
+        <span className="spacer" />
+        <div className="ribbon-item">
+          <button className="download-btn" onClick={() => setExportOpen((o) => !o)}>
+            Download ▾
+          </button>
+          {exportOpen && (
+            <>
+              <div className="menu-backdrop" onClick={() => setExportOpen(false)} />
+              <div className="ribbon-menu menu-right" role="menu">
+                {EXPORT_FORMATS.map((f) => (
+                  <button
+                    key={f}
+                    role="menuitem"
+                    className="ribbon-menu-item"
+                    onClick={() => download(f)}
+                  >
+                    .{f}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
       </div>
       <div className="formulabar">
         <span className="namebox" title="Selected cell">{selRef}</span>
