@@ -35,6 +35,14 @@ interface Resize {
   size: number;
 }
 
+// An open header context menu: its screen position and the line it acts on.
+interface HeaderMenu {
+  x: number;
+  y: number;
+  kind: "col" | "row";
+  index: number;
+}
+
 function viewRange(rows: number, cols: number): string {
   return `A1:${colLabel(cols - 1)}${rows}`;
 }
@@ -374,6 +382,9 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   const [resize, setResize] = useState<Resize | null>(null);
   const resizeRef = useRef<Resize | null>(null);
   resizeRef.current = resize;
+  // A right-click context menu on a column / row header: where to show it and
+  // which line it targets. Null when closed.
+  const [headerMenu, setHeaderMenu] = useState<HeaderMenu | null>(null);
 
   const selRef = `${colLabel(sel.c)}${sel.r + 1}`;
   const range = viewRange(dims.rows, dims.cols);
@@ -488,6 +499,24 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   // Extend the selection to a cell during a drag — visual only (no per-cell fetch).
   function dragTo(r: number, c: number) {
     if (selecting.current) setSel({ r, c });
+  }
+
+  // Select a whole column / row by clicking its header: the selection spans the
+  // loaded window, the active cell is its first cell, and ribbon ops (and Delete)
+  // then act on the line. Line insert/delete use explicit cols/rows, not this.
+  function selectColumn(c: number) {
+    // Active cell at the top of the column (anchor at the bottom), so the whole
+    // loaded column highlights without the view jumping to the far row.
+    setSel({ r: 0, c });
+    setAnchor({ r: dims.rows - 1, c });
+    loadCell(`${colLabel(c)}1`);
+    gridRef.current?.focus();
+  }
+  function selectRow(r: number) {
+    setSel({ r, c: 0 });
+    setAnchor({ r, c: dims.cols - 1 });
+    loadCell(`A${r + 1}`);
+    gridRef.current?.focus();
   }
 
   // Begin editing a cell. `seed` is the first character when editing starts by
@@ -812,6 +841,33 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     }
   }
 
+  // Open the header context menu at the cursor, selecting the line it targets.
+  function openHeaderMenu(e: ReactMouseEvent, kind: "col" | "row", index: number) {
+    e.preventDefault();
+    if (kind === "col") selectColumn(index);
+    else selectRow(index);
+    setHeaderMenu({ x: e.clientX, y: e.clientY, kind, index });
+  }
+
+  // Insert or delete a whole column / row, targeting the line explicitly via
+  // cols/rows so it does not depend on the (un-synced) server-side selection.
+  async function lineOp(op: "insert" | "delete", kind: "col" | "row", index: number) {
+    setHeaderMenu(null);
+    const command =
+      kind === "col"
+        ? op === "insert"
+          ? "home.insertColumns"
+          : "home.deleteColumns"
+        : op === "insert"
+          ? "home.insertRows"
+          : "home.deleteRows";
+    const target =
+      kind === "col"
+        ? { cols: `${colLabel(index)}:${colLabel(index)}` }
+        : { rows: `${index + 1}:${index + 1}` };
+    await runCommand(command, target);
+  }
+
   async function runCommand(command: string, params: Record<string, unknown> = {}) {
     setBusy(true);
     setStatus(null);
@@ -991,12 +1047,19 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
             <tr>
               <th className="corner" />
               {cols.map((_, c) => (
-                <th key={c} className={sel.c === c ? "selhdr" : ""}>
+                <th
+                  key={c}
+                  className={`colhdr${c >= c0 && c <= c1 ? " selhdr" : ""}`}
+                  title="Click to select column · right-click for Insert/Delete"
+                  onClick={() => selectColumn(c)}
+                  onContextMenu={(e) => openHeaderMenu(e, "col", c)}
+                >
                   {colLabel(c)}
                   <span
                     className="col-resize"
                     title="Drag to resize column"
                     onMouseDown={(e) => startResize("col", c, e)}
+                    onClick={(e) => e.stopPropagation()}
                     onDoubleClick={(e) => e.stopPropagation()}
                   />
                 </th>
@@ -1006,12 +1069,18 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
           <tbody>
             {rows.map((_, r) => (
               <tr key={r} style={{ height: rowH(r) }}>
-                <th className={`rownum${sel.r === r ? " selhdr" : ""}`}>
+                <th
+                  className={`rownum${r >= r0 && r <= r1 ? " selhdr" : ""}`}
+                  title="Click to select row · right-click for Insert/Delete"
+                  onClick={() => selectRow(r)}
+                  onContextMenu={(e) => openHeaderMenu(e, "row", r)}
+                >
                   {r + 1}
                   <span
                     className="row-resize"
                     title="Drag to resize row"
                     onMouseDown={(e) => startResize("row", r, e)}
+                    onClick={(e) => e.stopPropagation()}
                   />
                 </th>
                 {cols.map((_, c) => {
@@ -1065,6 +1134,27 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
           </tbody>
         </table>
       </div>
+      {headerMenu && (
+        <>
+          <div className="menu-backdrop" onClick={() => setHeaderMenu(null)} onContextMenu={(e) => { e.preventDefault(); setHeaderMenu(null); }} />
+          <div className="header-menu" role="menu" style={{ left: headerMenu.x, top: headerMenu.y }}>
+            <button
+              role="menuitem"
+              className="ribbon-menu-item"
+              onClick={() => lineOp("insert", headerMenu.kind, headerMenu.index)}
+            >
+              Insert {headerMenu.kind === "col" ? "column left" : "row above"}
+            </button>
+            <button
+              role="menuitem"
+              className="ribbon-menu-item"
+              onClick={() => lineOp("delete", headerMenu.kind, headerMenu.index)}
+            >
+              Delete {headerMenu.kind === "col" ? `column ${colLabel(headerMenu.index)}` : `row ${headerMenu.index + 1}`}
+            </button>
+          </div>
+        </>
+      )}
       <div className="sheettabs" role="tablist">
         {sheets.map((s, i) =>
           renaming === i ? (

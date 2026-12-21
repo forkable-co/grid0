@@ -126,12 +126,12 @@ Status: ✅ works · ▣ contextual (needs an object) · ◐ view/front-end only
 
 ### Cells
 - [x] wire · [x] test — `home.insertCells` Insert Cells — ✅ works
-- [x] wire · [x] test — `home.insertRows` Insert Sheet Rows — ✅ works
-- [x] wire · [x] test — `home.insertColumns` Insert Sheet Columns — ✅ works
+- [x] wire · [x] test — `home.insertRows` Insert Sheet Rows — ✅ works (ribbon + right-click a row header)
+- [x] wire · [x] test — `home.insertColumns` Insert Sheet Columns — ✅ works (ribbon + right-click a column header)
 - [x] wire · [x] test — `home.insertSheet` Insert Sheet — ✅ works
 - [x] wire · [x] test — `home.deleteCells` Delete Cells — ✅ works
-- [x] wire · [x] test — `home.deleteRows` Delete Sheet Rows — ✅ works
-- [x] wire · [x] test — `home.deleteColumns` Delete Sheet Columns — ✅ works
+- [x] wire · [x] test — `home.deleteRows` Delete Sheet Rows — ✅ works (ribbon + right-click a row header)
+- [x] wire · [x] test — `home.deleteColumns` Delete Sheet Columns — ✅ works (ribbon + right-click a column header)
 - [x] wire · [ ] test — `home.deleteSheet` Delete Sheet — ▣ contextual — needs a table/pivot/chart/shape selected
 - [x] wire · [x] test — `home.rowHeight` Row Height — ✅ works via picker + drag the row-header border
 - [x] wire · [x] test — `home.autofitRowHeight` AutoFit Row Height — ✅ works
