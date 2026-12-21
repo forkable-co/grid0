@@ -2,11 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ApiError,
   api,
+  type CellInfo,
   type CellValue,
   type GridData,
   type Identity,
   type Workbook,
 } from "./api";
+import { Ribbon } from "./Ribbon";
 
 // The editable viewport grid0 v0 renders/edits. The engine holds far more; this
 // is the window the SPA shows until a scrolling canvas lands.
@@ -175,6 +177,10 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   const [editing, setEditing] = useState<{ r: number; c: number } | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [sel, setSel] = useState<{ r: number; c: number }>({ r: 0, c: 0 });
+  const [cellInfo, setCellInfo] = useState<CellInfo | null>(null);
+
+  const selRef = `${colLabel(sel.c)}${sel.r + 1}`;
 
   const load = useCallback(async () => {
     try {
@@ -184,29 +190,69 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     }
   }, [workbook.id, onError]);
 
+  const loadCell = useCallback(
+    async (ref: string) => {
+      try {
+        setCellInfo(await api.cellInfo(workbook.id, 0, ref));
+      } catch {
+        setCellInfo(null);
+      }
+    },
+    [workbook.id],
+  );
+
   useEffect(() => {
     setVersion(workbook.version);
+    setSel({ r: 0, c: 0 });
     load();
-  }, [workbook.id, workbook.version, load]);
+    loadCell("A1");
+  }, [workbook.id, workbook.version, load, loadCell]);
+
+  function select(r: number, c: number) {
+    setSel({ r, c });
+    loadCell(`${colLabel(c)}${r + 1}`);
+  }
 
   function startEdit(r: number, c: number) {
-    const input = grid?.inputs?.[r]?.[c];
-    setDraft(cellStr(input));
+    setSel({ r, c });
+    setDraft(cellStr(grid?.inputs?.[r]?.[c]));
     setEditing({ r, c });
   }
 
   async function commit(r: number, c: number) {
     setEditing(null);
     const prev = cellStr(grid?.inputs?.[r]?.[c]);
-    if (draft === prev) return; // no change
     const ref = `${colLabel(c)}${r + 1}`;
+    if (draft === prev) return; // no change
     setBusy(true);
     try {
       const v = await api.setCell(workbook.id, 0, ref, draft, version);
       setVersion(v);
       await load();
+      await loadCell(ref);
     } catch (e) {
       onError(e instanceof ApiError ? `${ref}: ${e.message}` : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Run a wired ribbon command against the selected cell (via its `range` param),
+  // then refresh the grid + the active-cell state.
+  async function runCommand(command: string) {
+    setBusy(true);
+    try {
+      const v = await api.applyCommand(
+        workbook.id,
+        command,
+        { range: selRef },
+        version,
+      );
+      setVersion(v);
+      await load();
+      await loadCell(selRef);
+    } catch (e) {
+      onError(e instanceof ApiError ? `${command}: ${e.message}` : String(e));
     } finally {
       setBusy(false);
     }
@@ -217,6 +263,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
 
   return (
     <div className="sheetwrap">
+      <Ribbon activeCell={selRef} cellInfo={cellInfo} busy={busy} onRun={runCommand} />
       <div className="sheethead">
         <h2>{workbook.title}</h2>
         <span className="muted small">
@@ -229,21 +276,25 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
             <tr>
               <th className="corner" />
               {cols.map((_, c) => (
-                <th key={c}>{colLabel(c)}</th>
+                <th key={c} className={sel.c === c ? "selhdr" : ""}>
+                  {colLabel(c)}
+                </th>
               ))}
             </tr>
           </thead>
           <tbody>
             {rows.map((_, r) => (
               <tr key={r}>
-                <th className="rownum">{r + 1}</th>
+                <th className={`rownum${sel.r === r ? " selhdr" : ""}`}>{r + 1}</th>
                 {cols.map((_, c) => {
                   const isEditing = editing?.r === r && editing?.c === c;
+                  const isSel = sel.r === r && sel.c === c;
                   return (
                     <td
                       key={c}
-                      onClick={() => !isEditing && startEdit(r, c)}
-                      className={isEditing ? "editing" : ""}
+                      onClick={() => !isEditing && select(r, c)}
+                      onDoubleClick={() => startEdit(r, c)}
+                      className={`${isEditing ? "editing" : ""}${isSel ? " selected" : ""}`}
                     >
                       {isEditing ? (
                         <input

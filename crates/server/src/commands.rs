@@ -95,6 +95,7 @@ pub fn registry() -> Registry<WorkbookCtx> {
     r.register(Arc::new(EngineExecute));
     r.register(Arc::new(WorkbookInspect));
     r.register(Arc::new(WorkbookRead));
+    r.register(Arc::new(WorkbookCell));
     r.register(Arc::new(WorkbookHtml));
     r
 }
@@ -255,6 +256,30 @@ impl Command<WorkbookCtx> for WorkbookRead {
             "values": display.get("values").cloned().unwrap_or_else(|| json!([])),
             "inputs": input.get("values").cloned().unwrap_or_else(|| json!([])),
         }))
+    }
+}
+
+/// `workbook.cell` — one cell's value, formula, display text and resolved style
+/// (`cell.get`), for the ribbon's live state (is Bold on? what number format?). A
+/// non-writing read.
+struct WorkbookCell;
+
+#[async_trait]
+impl Command<WorkbookCtx> for WorkbookCell {
+    fn meta(&self) -> CommandMeta {
+        cmd_meta(
+            "workbook.cell",
+            "One cell's value, formula, display text and style (for ribbon live state).",
+            "{ cell?: \"A1\", sheet?: number|string }",
+            false,
+        )
+    }
+
+    async fn run(&self, ctx: &WorkbookCtx, params: Value) -> Result<Value, CommandError> {
+        let mut session = ctx.lock()?;
+        session
+            .execute_headless("cell.get", params)
+            .map_err(|e| CommandError::Failed(e.to_string()))
     }
 }
 
@@ -419,6 +444,65 @@ mod tests {
                 .flat_map(|r| r.as_array().unwrap())
                 .any(|v| v == &json!("=A1*2")),
             "input grid keeps the formula source: {out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn home_bold_applies_to_a_range_and_reads_back() {
+        // The ribbon Home toolbar applies formatting to the selected cell via the
+        // command's `range` param (no engine-selection sync). Bolding A1 must show
+        // through `workbook.cell`'s style — the exact wire the toolbar relies on.
+        let ctx = WorkbookCtx::new_blank("xlsx");
+        let reg = registry();
+        reg.dispatch(
+            &ctx,
+            "engine.execute",
+            json!({ "command": "home.bold", "params": { "range": "A1", "on": true } }),
+            true,
+        )
+        .await
+        .expect("bold A1");
+        let info = reg
+            .dispatch(&ctx, "workbook.cell", json!({ "cell": "A1" }), false)
+            .await
+            .expect("workbook.cell runs without edit");
+        assert_eq!(
+            info["style"]["font"]["bold"],
+            json!(true),
+            "A1 is bold after home.bold {{range:A1}}: {info}"
+        );
+    }
+
+    #[tokio::test]
+    async fn home_percent_changes_the_display_text() {
+        // A visibly-working Home control: 0.5 formatted as Percent shows "50%" in
+        // the grid's display values (what the user sees change immediately).
+        let ctx = WorkbookCtx::new_blank("xlsx");
+        let reg = registry();
+        reg.dispatch(
+            &ctx,
+            "engine.execute",
+            json!({ "command": "cell.set", "params": { "cell": "A1", "input": "0.5" } }),
+            true,
+        )
+        .await
+        .expect("set A1");
+        reg.dispatch(
+            &ctx,
+            "engine.execute",
+            json!({ "command": "home.percent", "params": { "range": "A1" } }),
+            true,
+        )
+        .await
+        .expect("percent A1");
+        let out = reg
+            .dispatch(&ctx, "workbook.read", json!({ "range": "A1:A1" }), false)
+            .await
+            .expect("read");
+        assert_eq!(
+            out["values"][0][0],
+            json!("50%"),
+            "A1 displays as a percent: {out}"
         );
     }
 }

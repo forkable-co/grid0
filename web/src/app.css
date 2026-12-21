@@ -113,3 +113,71 @@ table.sheet td input {
   padding: 1px 5px;
   outline: none;
 }
+table.sheet td.selected { outline: 2px solid var(--accent); outline-offset: -2px; }
+table.sheet th.selhdr { background: #dfeee8; color: var(--accent); }
+
+/* Ribbon — styled after word0's .ribbon-* chrome. */
+.ribbon {
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.ribbon-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 0.6rem;
+  border-bottom: 1px solid var(--line);
+}
+.ribbon-tabs button {
+  border: none;
+  background: none;
+  border-radius: 0;
+  padding: 0.45rem 0.7rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+}
+.ribbon-tabs button:hover { color: var(--ink); border-color: var(--line); }
+.ribbon-tabs button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.ribbon-cellref {
+  margin-left: auto;
+  font-size: 0.78rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  padding-right: 0.4rem;
+}
+
+.ribbon-groups {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  padding: 0.3rem 0.4rem 0.1rem;
+  overflow-x: auto;
+}
+.ribbon-group {
+  display: flex;
+  flex-direction: column;
+  padding: 0 0.5rem;
+  border-right: 1px solid var(--line);
+}
+.ribbon-group:last-child { border-right: none; }
+.ribbon-buttons { display: flex; flex-wrap: wrap; gap: 2px; align-content: flex-start; max-width: 320px; flex: 1; }
+.ribbon-group-name {
+  text-align: center;
+  font-size: 0.68rem;
+  color: var(--muted);
+  padding-top: 2px;
+}
+.ribbon-btn {
+  border: 1px solid transparent;
+  background: none;
+  border-radius: 6px;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.78rem;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.ribbon-btn:hover:not(:disabled) { background: #eef6f2; border-color: var(--line); }
+.ribbon-btn:disabled { color: #b4c0cd; cursor: default; }
+.ribbon-btn.armed { background: #dfeee8; border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.ribbon-btn .rb-label { pointer-events: none; }
