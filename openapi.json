@@ -588,7 +588,14 @@
         },
         "responses": {
           "200": {
-            "description": "New version + history flags (changed=false if nothing to redo)"
+            "description": "New version + history flags (changed=false if nothing to redo)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryResult"
+                }
+              }
+            }
           },
           "403": {
             "description": "Caller lacks edit"
@@ -633,7 +640,14 @@
         },
         "responses": {
           "200": {
-            "description": "New version + history flags (changed=false if nothing to undo)"
+            "description": "New version + history flags (changed=false if nothing to undo)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryResult"
+                }
+              }
+            }
           },
           "403": {
             "description": "Caller lacks edit"
@@ -701,12 +715,26 @@
       },
       "CommandResult": {
         "type": "object",
-        "description": "Response of a command run: the workbook's (possibly bumped) version and the\ncommand's own result payload.",
+        "description": "Response of a command run: the workbook's (possibly bumped) version and the\ncommand's own result payload. `can_undo`/`can_redo` are present only after a\nsuccessful write (a non-writing or no-op command omits them) — the handler\nserialises this struct, so the published contract matches the response byte\nfor byte.",
         "required": [
           "version",
           "result"
         ],
         "properties": {
+          "can_redo": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "After a successful write: whether there is an undone edit to redo. Absent\notherwise."
+          },
+          "can_undo": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "After a successful write: whether there is now an edit to undo. Absent for\na read, a no-op or a refused command."
+          },
           "result": {
             "type": "object",
             "description": "The command's result; shape depends on the command."
@@ -795,6 +823,42 @@
             ],
             "format": "int64",
             "description": "The `version` the client last read; absent = unconditional. A stale value\nis rejected 409, exactly like a writing command."
+          }
+        }
+      },
+      "HistoryResult": {
+        "type": "object",
+        "description": "Result of an undo / redo: the new version, whether anything actually moved\n(`changed=false` when the stack was empty), the label of the reversed action,\nand the history flags afterwards. The handler serialises this struct, so the\npublished contract matches the response byte for byte.",
+        "required": [
+          "version",
+          "changed",
+          "can_undo",
+          "can_redo"
+        ],
+        "properties": {
+          "can_redo": {
+            "type": "boolean",
+            "description": "Whether there is an undone edit to redo."
+          },
+          "can_undo": {
+            "type": "boolean",
+            "description": "Whether there is now an edit to undo."
+          },
+          "changed": {
+            "type": "boolean",
+            "description": "Whether an edit was actually undone/redone (false when the stack was empty)."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label of the action that moved, when one did."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Workbook version after the move (bumped when something moved)."
           }
         }
       },

@@ -41,6 +41,7 @@ use utoipa::OpenApi;
         crate::routes::workbooks::CreateReq,
         crate::routes::workbooks::GrantReq,
         crate::routes::workbooks::HistoryReq,
+        crate::routes::workbooks::HistoryResult,
         crate::routes::workbooks::WorkbookDto,
     )),
     tags(

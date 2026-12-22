@@ -13,7 +13,6 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use axum::Json;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use sqlx::Row;
 use tower_sessions::Session;
 use uuid::Uuid;
@@ -267,6 +266,25 @@ pub struct HistoryReq {
     pub expected_version: Option<i64>,
 }
 
+/// Result of an undo / redo: the new version, whether anything actually moved
+/// (`changed=false` when the stack was empty), the label of the reversed action,
+/// and the history flags afterwards. The handler serialises this struct, so the
+/// published contract matches the response byte for byte.
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct HistoryResult {
+    /// Workbook version after the move (bumped when something moved).
+    pub version: i64,
+    /// Whether an edit was actually undone/redone (false when the stack was empty).
+    pub changed: bool,
+    /// The label of the action that moved, when one did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Whether there is now an edit to undo.
+    pub can_undo: bool,
+    /// Whether there is an undone edit to redo.
+    pub can_redo: bool,
+}
+
 /// `POST /v1/workbooks/{id}/undo` — undo the last edit (restore the previous
 /// snapshot). A write, so it needs `edit` and bumps `version`.
 #[utoipa::path(
@@ -274,7 +292,7 @@ pub struct HistoryReq {
     params(("id" = Uuid, Path, description = "Workbook id")),
     request_body = HistoryReq,
     responses(
-        (status = 200, description = "New version + history flags (changed=false if nothing to undo)"),
+        (status = 200, description = "New version + history flags (changed=false if nothing to undo)", body = HistoryResult),
         (status = 403, description = "Caller lacks edit"),
         (status = 404, description = "Not found or not viewable"),
         (status = 409, description = "Stale expected_version (concurrent write)"),
@@ -285,7 +303,7 @@ pub async fn undo(
     session: Session,
     Path(id): Path<Uuid>,
     Json(req): Json<HistoryReq>,
-) -> Result<Json<Value>> {
+) -> Result<Json<HistoryResult>> {
     history_op(&st, &session, id, req, false).await
 }
 
@@ -295,7 +313,7 @@ pub async fn undo(
     params(("id" = Uuid, Path, description = "Workbook id")),
     request_body = HistoryReq,
     responses(
-        (status = 200, description = "New version + history flags (changed=false if nothing to redo)"),
+        (status = 200, description = "New version + history flags (changed=false if nothing to redo)", body = HistoryResult),
         (status = 403, description = "Caller lacks edit"),
         (status = 404, description = "Not found or not viewable"),
         (status = 409, description = "Stale expected_version (concurrent write)"),
@@ -306,7 +324,7 @@ pub async fn redo(
     session: Session,
     Path(id): Path<Uuid>,
     Json(req): Json<HistoryReq>,
-) -> Result<Json<Value>> {
+) -> Result<Json<HistoryResult>> {
     history_op(&st, &session, id, req, true).await
 }
 
@@ -319,7 +337,7 @@ async fn history_op(
     id: Uuid,
     req: HistoryReq,
     redo: bool,
-) -> Result<Json<Value>> {
+) -> Result<Json<HistoryResult>> {
     let user = require_user(session).await?;
     require_perm(st, user.tenant_id, user.user_id, id, authz::EDIT).await?;
     let outcome = if redo {
@@ -328,19 +346,20 @@ async fn history_op(
         st.store.undo(user.tenant_id, id, req.expected_version).await?
     };
     match outcome {
-        HistoryMove::Ok { version, label, flags } => Ok(Json(json!({
-            "version": version,
-            "changed": true,
-            "label": label,
-            "can_undo": flags.can_undo,
-            "can_redo": flags.can_redo,
-        }))),
-        HistoryMove::Empty { version, flags } => Ok(Json(json!({
-            "version": version,
-            "changed": false,
-            "can_undo": flags.can_undo,
-            "can_redo": flags.can_redo,
-        }))),
+        HistoryMove::Ok { version, label, flags } => Ok(Json(HistoryResult {
+            version,
+            changed: true,
+            label: Some(label),
+            can_undo: flags.can_undo,
+            can_redo: flags.can_redo,
+        })),
+        HistoryMove::Empty { version, flags } => Ok(Json(HistoryResult {
+            version,
+            changed: false,
+            label: None,
+            can_undo: flags.can_undo,
+            can_redo: flags.can_redo,
+        })),
         HistoryMove::Conflict => Err(AppError::Conflict(
             "workbook was modified by another write; re-read and retry",
         )),

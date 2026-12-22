@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "pnpm build:wasm && vite",
-    "build": "pnpm gen:api:check && pnpm build:wasm && pnpm optimise:wasm && vite build",
+    "build": "pnpm gen:api:check && pnpm build:wasm && pnpm typecheck && pnpm optimise:wasm && vite build",
     "build:wasm": "bash scripts/build-wasm.sh",
     "optimise:wasm": "bash scripts/optimise-wasm.sh",
     "gen:api": "openapi-typescript ../openapi.json -o src/api/schema.d.ts",
@@ -14,6 +14,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "openapi-fetch": "^0.17.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
