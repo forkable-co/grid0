@@ -353,6 +353,9 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   const gridRef = useRef<HTMLDivElement>(null);
   // Set when an edit is abandoned (Escape) so the blur it triggers doesn't commit.
   const cancelEdit = useRef(false);
+  // Where to move the active cell after an edit commits (Enter → down, Tab → right,
+  // with Shift reversing); consumed in `commit`.
+  const nextMove = useRef<{ dr: number; dc: number } | null>(null);
   // True while the mouse is dragging out a selection.
   const selecting = useRef(false);
   // An in-app clipboard: the raw inputs of a copied block (lost on reload). When
@@ -501,6 +504,19 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     if (selecting.current) setSel({ r, c });
   }
 
+  // Move the active cell by (dr, dc) from (fromR, fromC), growing the loaded window
+  // if it steps past the edge. `extend` keeps the anchor (Shift+arrow range growth).
+  function moveSelection(fromR: number, fromC: number, dr: number, dc: number, extend = false) {
+    const nr = Math.min(MAX_ROWS - 1, Math.max(0, fromR + dr));
+    const nc = Math.min(MAX_COLS - 1, Math.max(0, fromC + dc));
+    if (nr === fromR && nc === fromC) return;
+    setDims((d) => ({
+      rows: nr >= d.rows ? Math.min(MAX_ROWS, d.rows + GROW_ROWS) : d.rows,
+      cols: nc >= d.cols ? Math.min(MAX_COLS, d.cols + GROW_COLS) : d.cols,
+    }));
+    select(nr, nc, extend);
+  }
+
   // Select a whole column / row by clicking its header: the selection spans the
   // loaded window, the active cell is its first cell, and ribbon ops (and Delete)
   // then act on the line. Line insert/delete use explicit cols/rows, not this.
@@ -620,9 +636,14 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     gridRef.current?.focus();
     if (cancelEdit.current) {
       cancelEdit.current = false;
+      nextMove.current = null;
       return;
     }
     await writeCell(r, c, draft);
+    // Enter/Tab in the editor commit then move the active cell, spreadsheet-style.
+    const mv = nextMove.current;
+    nextMove.current = null;
+    if (mv) moveSelection(r, c, mv.dr, mv.dc);
   }
 
   // The selection's raw inputs as a 2D block.
@@ -693,11 +714,22 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   // conflict). Grows the window to fit and selects what was pasted.
   async function pasteBlock(block: CellValue[][], clearSource: string | null) {
     if (!block || block.length === 0) return;
-    const h = block.length;
-    const w = block[0]?.length ?? 0;
+    let h = block.length;
+    let w = block[0]?.length ?? 0;
     if (w === 0) return;
-    const or = sel.r;
-    const oc = sel.c;
+    // Paste at the selection's top-left (not the active cell, which may be any
+    // corner of a drag-selection).
+    const or = r0;
+    const oc = c0;
+    // Excel: a single copied cell pasted over a multi-cell selection fills the
+    // whole selection with that value.
+    let values = block;
+    if (h === 1 && w === 1 && (r1 > r0 || c1 > c0)) {
+      const val = block[0][0];
+      h = r1 - r0 + 1;
+      w = c1 - c0 + 1;
+      values = Array.from({ length: h }, () => Array.from({ length: w }, () => val));
+    }
     const origin = `${colLabel(oc)}${or + 1}`;
     const er = Math.min(MAX_ROWS - 1, or + h - 1);
     const ec = Math.min(MAX_COLS - 1, oc + w - 1);
@@ -710,7 +742,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     setBusy(true);
     setStatus(null);
     try {
-      const paste = await api.runEngine(workbook.id, "range.setValues", { range: origin, values: block }, version);
+      const paste = await api.runEngine(workbook.id, "range.setValues", { range: origin, values }, version);
       let v = paste.version;
       if (!paste.outcome.ok) {
         setStatus(`paste: ${paste.outcome.message ?? "could not paste here"}`);
@@ -750,26 +782,17 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
       // clipboard — Excel, Sheets, another app — can be read.
     }
     const { r, c } = sel;
-    // `extend` (Shift) grows the selection from the anchor instead of moving a
-    // single-cell selection.
-    const move = (dr: number, dc: number, extend: boolean) => {
-      const nr = Math.min(MAX_ROWS - 1, Math.max(0, r + dr));
-      const nc = Math.min(MAX_COLS - 1, Math.max(0, c + dc));
-      if (nr === r && nc === c) return;
-      // Grow the loaded window if we step past its current edge (React batches
-      // this with the selection below, so the new cell renders before it scrolls).
-      setDims((d) => ({
-        rows: nr >= d.rows ? Math.min(MAX_ROWS, d.rows + GROW_ROWS) : d.rows,
-        cols: nc >= d.cols ? Math.min(MAX_COLS, d.cols + GROW_COLS) : d.cols,
-      }));
-      select(nr, nc, extend);
-    };
+    const move = (dr: number, dc: number, extend: boolean) => moveSelection(r, c, dr, dc, extend);
     switch (e.key) {
       case "ArrowUp": e.preventDefault(); move(-1, 0, e.shiftKey); break;
       case "ArrowDown": e.preventDefault(); move(1, 0, e.shiftKey); break;
       case "ArrowLeft": e.preventDefault(); move(0, -1, e.shiftKey); break;
       case "ArrowRight": e.preventDefault(); move(0, 1, e.shiftKey); break;
-      case "Enter": case "F2": e.preventDefault(); startEdit(r, c); break;
+      // Spreadsheet navigation: Enter moves down, Tab right (Shift reverses). Edit
+      // via F2, double-click, or typing a character.
+      case "Enter": e.preventDefault(); move(e.shiftKey ? -1 : 1, 0, false); break;
+      case "Tab": e.preventDefault(); move(0, e.shiftKey ? -1 : 1, false); break;
+      case "F2": e.preventDefault(); startEdit(r, c); break;
       case "Backspace": case "Delete":
         e.preventDefault();
         if (multi) runCommand("edit.clearContents");
@@ -1113,9 +1136,14 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
                           onChange={(e) => setDraft(e.target.value)}
                           onBlur={() => commit(r, c)}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === "Tab") {
+                            if (e.key === "Enter") {
                               e.preventDefault();
-                              e.currentTarget.blur(); // commits via onBlur
+                              nextMove.current = { dr: e.shiftKey ? -1 : 1, dc: 0 };
+                              e.currentTarget.blur(); // commits via onBlur, then moves
+                            } else if (e.key === "Tab") {
+                              e.preventDefault();
+                              nextMove.current = { dr: 0, dc: e.shiftKey ? -1 : 1 };
+                              e.currentTarget.blur();
                             } else if (e.key === "Escape") {
                               e.preventDefault();
                               cancelEdit.current = true;
