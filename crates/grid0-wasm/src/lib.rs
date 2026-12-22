@@ -74,6 +74,16 @@ impl Editor {
             .map_err(|e| JsError::new(&e))
     }
 
+    /// A sheet's scroll geometry (`workbook.sizes`) — used extent + sparse line-
+    /// size overrides, for the virtual grid. The shared builder, matching the
+    /// server.
+    pub fn sizes(&mut self, params_json: &str) -> Result<String, JsError> {
+        let params: Value = serde_json::from_str(params_json).unwrap_or_else(|_| json!({}));
+        grid0_sheet::read_sizes(&mut self.session, &params)
+            .map(|v| v.to_string())
+            .map_err(|e| JsError::new(&e))
+    }
+
     /// One cell's value/formula/display/style (`workbook.cell`), for ribbon state.
     pub fn cell(&mut self, params_json: &str) -> Result<String, JsError> {
         let params: Value = serde_json::from_str(params_json).unwrap_or_else(|_| json!({}));
