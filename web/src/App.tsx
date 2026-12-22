@@ -29,6 +29,7 @@ const GROW_ROWS = 60; // how many rows the loaded data window grows by at a time
 const GROW_COLS = 12;
 const MIN_VIRTUAL_ROWS = 200; // always offer at least this many rows to scroll
 const OVERSCAN_ROWS = 8; // rows rendered beyond the viewport, each side
+const LOAD_MARGIN = 40; // rows of data loaded beyond the render band, each side
 const EDGE_PX = 240; // grow columns once the scroll comes within this of the right edge
 const ROWNUM_W = 44; // width of the row-number gutter (px)
 const MIN_COL_W = 24; // smallest a column can be dragged to (px)
@@ -47,10 +48,6 @@ interface HeaderMenu {
   y: number;
   kind: "col" | "row";
   index: number;
-}
-
-function viewRange(rows: number, cols: number): string {
-  return `A1:${colLabel(cols - 1)}${rows}`;
 }
 
 // Formats the workbook can export to (the round-trippable set). Saved client-side
@@ -484,9 +481,13 @@ function Sheet({
         : null,
     );
   }, [initialFileHandle, workbook.format]);
-  // The loaded DATA window (A1-origin; grows as you scroll). The RENDER is
-  // virtualized over the sheet's full extent (see the row model below).
+  // The loaded column count (A-origin; grows rightward). Rows load as a viewport
+  // band instead (see `loadBand`), so row DATA is O(viewport), not O(sheet).
   const [dims, setDims] = useState({ rows: INIT_ROWS, cols: INIT_COLS });
+  // The row band the grid data is currently loaded for ([top, bottom], inclusive,
+  // absolute 0-based). It tracks the viewport (see the band effect below), so a
+  // deep scroll reads only the rows in view, not A1 outward.
+  const [loadBand, setLoadBand] = useState({ top: 0, bottom: INIT_ROWS - 1 });
   // The sheet's scroll geometry (used extent + sparse line sizes, `workbook.sizes`),
   // the source of truth for the virtual row extent and row offsets.
   const [sizes, setSizes] = useState<SizesData | null>(null);
@@ -512,7 +513,10 @@ function Sheet({
   const [headerMenu, setHeaderMenu] = useState<HeaderMenu | null>(null);
 
   const selRef = `${colLabel(sel.c)}${sel.r + 1}`;
-  const range = viewRange(dims.rows, dims.cols);
+  // The grid data is loaded for the row band [loadBand.top, loadBand.bottom] over
+  // columns A..dims.cols, so an absolute row `r` is at index `r - gridTop` in it.
+  const gridTop = loadBand.top;
+  const range = `A${loadBand.top + 1}:${colLabel(dims.cols - 1)}${loadBand.bottom + 1}`;
   // The selection rectangle (bounding box of anchor + active cell).
   const r0 = Math.min(anchor.r, sel.r);
   const r1 = Math.max(anchor.r, sel.r);
@@ -568,6 +572,13 @@ function Sheet({
   // Columns aren't virtualized, so the loaded window's widths cover them.
   const colW = (c: number): number =>
     resize?.kind === "col" && resize.index === c ? resize.size : grid?.colWidths?.[c] ?? grid?.defaultColWidth ?? 64;
+
+  // Grid data is loaded for the band starting at `gridTop`, so absolute row `r`
+  // reads from index `r - gridTop`. A row outside the loaded band reads as
+  // undefined (briefly, while a scroll's band re-read lands).
+  const inputAt = (r: number, c: number): CellValue | undefined => grid?.inputs?.[r - gridTop]?.[c];
+  const valueAt = (r: number, c: number): CellValue | undefined => grid?.values?.[r - gridTop]?.[c];
+  const styleAt = (r: number, c: number): CellGridStyle | null | undefined => grid?.styles?.[r - gridTop]?.[c];
 
   const load = useCallback(async () => {
     try {
@@ -683,16 +694,16 @@ function Sheet({
     loadSizes();
   }, [loadSizes, version]);
 
-  // Grow the loaded A1-origin data window so it always covers the rendered band
-  // (the render is virtual, but the data under it still loads from A1 outward).
+  // Keep the loaded data band covering the rendered rows (+margin), re-reading
+  // only when the viewport moves outside it — so row data stays O(viewport) and a
+  // deep scroll reads the rows in view, not A1 outward.
   useEffect(() => {
-    if (renderEnd >= dims.rows - 1 && dims.rows < rowCount) {
-      setDims((d) => ({
-        ...d,
-        rows: Math.min(rowCount, Math.max(d.rows + GROW_ROWS, renderEnd + 1 + GROW_ROWS)),
-      }));
+    if (renderStart < loadBand.top || renderEnd > loadBand.bottom) {
+      const top = Math.max(0, renderStart - LOAD_MARGIN);
+      const bottom = Math.min(rowCount - 1, renderEnd + LOAD_MARGIN);
+      if (top !== loadBand.top || bottom !== loadBand.bottom) setLoadBand({ top, bottom });
     }
-  }, [renderEnd, rowCount, dims.rows]);
+  }, [renderStart, renderEnd, rowCount, loadBand.top, loadBand.bottom]);
 
   // Track the scroll container's height so the visible band is right.
   useEffect(() => {
@@ -727,7 +738,7 @@ function Sheet({
   // Keep the formula bar showing the selected cell's raw input — but not while an
   // in-grid edit is open (that input owns the draft then).
   useEffect(() => {
-    if (!editing) setFbValue(cellStr(grid?.inputs?.[sel.r]?.[sel.c]));
+    if (!editing) setFbValue(cellStr(inputAt(sel.r, sel.c)));
   }, [sel, grid, editing]);
 
   // Move the active cell. `extend` keeps the anchor (growing the selection);
@@ -782,7 +793,7 @@ function Sheet({
   // omitted, editing opens on the cell's existing input (double-click / F2).
   function startEdit(r: number, c: number, seed?: string) {
     setSel({ r, c });
-    setDraft(seed !== undefined ? seed : cellStr(grid?.inputs?.[r]?.[c]));
+    setDraft(seed !== undefined ? seed : cellStr(inputAt(r, c)));
     setEditing({ r, c });
   }
 
@@ -813,7 +824,7 @@ function Sheet({
   }
 
   async function writeCell(r: number, c: number, value: string) {
-    const prev = cellStr(grid?.inputs?.[r]?.[c]);
+    const prev = cellStr(inputAt(r, c));
     const ref = `${colLabel(c)}${r + 1}`;
     if (value === prev) return; // no change
     const eng = engineRef.current;
@@ -1036,7 +1047,7 @@ function Sheet({
     const block: CellValue[][] = [];
     for (let rr = r0; rr <= r1; rr++) {
       const row: CellValue[] = [];
-      for (let cc = c0; cc <= c1; cc++) row.push(grid?.inputs?.[rr]?.[cc] ?? "");
+      for (let cc = c0; cc <= c1; cc++) row.push(inputAt(rr, cc) ?? "");
       block.push(row);
     }
     return block;
@@ -1507,7 +1518,7 @@ function Sheet({
               commitFormulaBar();
             } else if (e.key === "Escape") {
               e.preventDefault();
-              setFbValue(cellStr(grid?.inputs?.[sel.r]?.[sel.c]));
+              setFbValue(cellStr(inputAt(sel.r, sel.c)));
               gridRef.current?.focus();
             }
           }}
@@ -1586,7 +1597,7 @@ function Sheet({
                       }}
                       onDoubleClick={() => startEdit(r, c)}
                       className={`${isEditing ? "editing" : ""}${isSel ? " selected" : ""}${inRange ? " in-range" : ""}`}
-                      style={isEditing ? undefined : cellCss(grid?.styles?.[r]?.[c])}
+                      style={isEditing ? undefined : cellCss(styleAt(r, c))}
                     >
                       {isEditing ? (
                         <input
@@ -1611,7 +1622,7 @@ function Sheet({
                           }}
                         />
                       ) : (
-                        cellStr(grid?.values?.[r]?.[c])
+                        cellStr(valueAt(r, c))
                       )}
                     </td>
                   );
