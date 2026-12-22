@@ -1341,6 +1341,18 @@ function Sheet({
                     Save as .{f}
                   </button>
                 ))}
+                <div className="menu-sep" role="separator" />
+                {/* PDF is export-only (it doesn't round-trip back into the engine),
+                    so it always goes through the server's renderer, never the
+                    client WASM save. */}
+                <button
+                  role="menuitem"
+                  className="ribbon-menu-item"
+                  onClick={() => download("pdf")}
+                  title="Render the whole workbook to a PDF (all sheets, charts included)"
+                >
+                  Export as .pdf
+                </button>
               </div>
             </>
           )}
