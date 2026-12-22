@@ -109,6 +109,54 @@ pub fn read_cell(session: &mut Session, params: Value) -> Result<Value, String> 
     session.execute_headless("cell.get", params).map_err(|e| e.to_string())
 }
 
+/// A sheet's scroll geometry, for the virtual grid (ADR 0004): the used extent
+/// (`rows`/`cols` as counts), the pixel defaults, and only the lines whose size
+/// DIFFERS from the default (`colWidths`/`rowHeights` as sparse index→px maps).
+/// With these the client computes any line's pixel offset — and the total scroll
+/// extent — without materialising the whole sheet. `params` may carry `sheet`.
+/// A non-writing read.
+pub fn read_sizes(session: &mut Session, params: &Value) -> Result<Value, String> {
+    let sheet_name = params.get("sheet").and_then(Value::as_str);
+    let doc = session.active().ok_or("no workbook open")?;
+    let wb = &doc.wb;
+    let si = sheet_name
+        .and_then(|n| wb.sheet_index(n))
+        .unwrap_or_else(|| wb.active_sheet());
+    let sh = wb.sheet(si).ok_or("sheet not found")?;
+    // Used extent (counts). A blank sheet has no used range → 0×0; the client then
+    // falls back to a default viewport-filling extent.
+    let (rows, cols) = match sh.used_range() {
+        Some(r) => (r.end.row + 1, r.end.col + 1),
+        None => (0, 0),
+    };
+    let dcw = sh.default_col_width.round() as u32;
+    let drh = sh.default_row_height.round() as u32;
+    // Sparse overrides: scan only the used extent (bounded), emitting lines that
+    // differ from the default. A sheet with no resized lines sends empty maps.
+    let mut col_over = serde_json::Map::new();
+    for c in 0..cols {
+        let w = sh.col_width(c).round() as u32;
+        if w != dcw {
+            col_over.insert(c.to_string(), json!(w));
+        }
+    }
+    let mut row_over = serde_json::Map::new();
+    for r in 0..rows {
+        let h = sh.row_height(r).round() as u32;
+        if h != drh {
+            row_over.insert(r.to_string(), json!(h));
+        }
+    }
+    Ok(json!({
+        "rows": rows,
+        "cols": cols,
+        "defaultColWidth": dcw,
+        "defaultRowHeight": drh,
+        "colWidths": Value::Object(col_over),
+        "rowHeights": Value::Object(row_over),
+    }))
+}
+
 /// The 0-based `(row, col)` of an A1 range's top-left ("A1:H30", "Sheet1!B2", "C4").
 pub fn range_origin(range: &str) -> (u32, u32) {
     let first = range.split(':').next().unwrap_or("A1");
@@ -223,5 +271,31 @@ mod tests {
         assert_eq!(g["values"][0][0], json!("42"));
         assert_eq!(g["colWidths"].as_array().unwrap().len(), 2);
         assert!(g["defaultRowHeight"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn read_sizes_reports_extent_and_sparse_overrides() {
+        let mut s = Session::new();
+        s.new_workbook();
+        // A value at D10 sets the used extent to 10 rows × 4 cols.
+        s.execute("cell.set", json!({ "cell": "D10", "input": "x" })).unwrap();
+        // Resize a row and a column away from the defaults (the engine applies
+        // these to the active cell, A1 → index 0).
+        s.execute("home.rowHeight", json!({ "points": 40 })).unwrap();
+        s.execute("home.columnWidth", json!({ "chars": 30 })).unwrap();
+
+        let z = read_sizes(&mut s, &json!({})).unwrap();
+        assert_eq!(z["rows"], json!(10), "used extent rows");
+        assert_eq!(z["cols"], json!(4), "used extent cols");
+        let drh = z["defaultRowHeight"].as_u64().unwrap();
+        assert!(drh > 0);
+        // The sparse maps carry exactly the resized lines, keyed by 0-based index,
+        // and the override differs from the default; unresized lines are omitted.
+        let rows = z["rowHeights"].as_object().unwrap();
+        assert_eq!(rows.len(), 1, "one resized row");
+        let (idx, h) = rows.iter().next().unwrap();
+        assert!(h.as_u64().unwrap() != drh, "override differs from default");
+        assert!(idx.parse::<u32>().unwrap() < 10, "override within the extent");
+        assert_eq!(z["colWidths"].as_object().unwrap().len(), 1, "one resized col");
     }
 }

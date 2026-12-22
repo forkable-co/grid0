@@ -192,6 +192,7 @@ pub fn registry() -> Registry<WorkbookCtx> {
     r.register(Arc::new(WorkbookInspect));
     r.register(Arc::new(WorkbookRead));
     r.register(Arc::new(WorkbookCell));
+    r.register(Arc::new(WorkbookSizes));
     r.register(Arc::new(WorkbookHtml));
     r.register(Arc::new(WorkbookPdf));
     r
@@ -359,6 +360,29 @@ impl Command<WorkbookCtx> for WorkbookCell {
     async fn run(&self, ctx: &WorkbookCtx, params: Value) -> Result<Value, CommandError> {
         let mut session = ctx.lock()?;
         grid0_sheet::read_cell(&mut session, params).map_err(CommandError::Failed)
+    }
+}
+
+/// `workbook.sizes` — a sheet's virtual-scroll geometry: used extent + the pixel
+/// defaults + sparse per-line size overrides, so the grid can compute any line's
+/// offset and the total scroll extent without reading the whole sheet (ADR 0004).
+/// A non-writing read.
+struct WorkbookSizes;
+
+#[async_trait]
+impl Command<WorkbookCtx> for WorkbookSizes {
+    fn meta(&self) -> CommandMeta {
+        cmd_meta(
+            "workbook.sizes",
+            "A sheet's used extent, size defaults and sparse line-size overrides (for the virtual grid).",
+            "{ sheet?: number|string }",
+            false,
+        )
+    }
+
+    async fn run(&self, ctx: &WorkbookCtx, params: Value) -> Result<Value, CommandError> {
+        let mut session = ctx.lock()?;
+        grid0_sheet::read_sizes(&mut session, &params).map_err(CommandError::Failed)
     }
 }
 
