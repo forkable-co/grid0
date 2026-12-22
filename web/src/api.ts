@@ -1,23 +1,18 @@
 // Thin typed client for the grid0 API. Session auth rides on the cookie, so every
 // request includes credentials. Errors surface the server's shared error shape.
+//
+// Shapes the server documents come from the OpenAPI contract (`openapi.json`) via
+// generated types in `./api/schema` — regenerate with `pnpm gen:api`; a Rust test
+// and the build's `gen:api:check` keep both ends in step. Shapes the contract
+// doesn't cover (the engine command catalog / outcome, per-cell reads, the
+// undo/redo result) stay hand-written below.
+import type { components } from "./api/schema";
 
-export interface Identity {
-  user_id: string;
-  tenant_id: string;
-}
+type Schemas = components["schemas"];
 
-export interface Workbook {
-  id: string;
-  title: string;
-  format: string;
-  byte_len: number;
-  sheet_count: number;
-  created_at: string;
-  version: number;
-  // Whether the workbook has an edit to undo / redo (drives the buttons).
-  can_undo: boolean;
-  can_redo: boolean;
-}
+export type Identity = Schemas["AuthResponse"];
+export type Workbook = Schemas["WorkbookDto"];
+export type CommandMeta = Schemas["CommandMetaDoc"];
 
 // Result of an undo/redo: the new version, whether anything moved, the label of
 // the action, and the history flags afterwards.
@@ -27,14 +22,6 @@ export interface HistoryResult {
   label?: string;
   can_undo: boolean;
   can_redo: boolean;
-}
-
-export interface CommandMeta {
-  id: string;
-  summary: string;
-  params: string;
-  writes: boolean;
-  risk: string;
 }
 
 // One entry of the live GridCraft engine catalog (from `engine.commands`). The
