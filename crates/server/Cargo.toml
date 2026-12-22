@@ -19,6 +19,7 @@ zero-command.workspace = true
 async-trait.workspace = true
 tower-sessions.workspace = true
 gridcraft-engine.workspace = true
+grid0-sheet.workspace = true
 axum.workspace = true
 tokio.workspace = true
 # Specified in full (not via workspace) so the `migrate` feature is on for the

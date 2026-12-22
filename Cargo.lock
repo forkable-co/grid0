@@ -942,6 +942,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "grid0-sheet",
  "gridcraft-engine",
  "serde",
  "serde_json",
@@ -959,6 +960,14 @@ dependencies = [
  "zero-command",
  "zero-http",
  "zero-tenant",
+]
+
+[[package]]
+name = "grid0-sheet"
+version = "0.0.0"
+dependencies = [
+ "gridcraft-engine",
+ "serde_json",
 ]
 
 [[package]]

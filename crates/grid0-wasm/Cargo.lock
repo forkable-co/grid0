@@ -579,9 +579,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "grid0-sheet"
+version = "0.0.0"
+dependencies = [
+ "gridcraft-engine",
+ "serde_json",
+]
+
+[[package]]
 name = "grid0-wasm"
 version = "0.0.0"
 dependencies = [
+ "grid0-sheet",
  "gridcraft-engine",
  "serde_json",
  "wasm-bindgen",
