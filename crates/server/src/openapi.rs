@@ -56,3 +56,24 @@ pub struct ApiDoc;
 pub async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
     Json(ApiDoc::openapi())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use utoipa::OpenApi;
+
+    /// The committed `openapi.json` must match what the server generates, so the
+    /// published contract — and the TS types generated from it (`web/src/api`) —
+    /// can't silently drift from the routes. Regenerate with
+    /// `cargo run -p grid0-server -- openapi > openapi.json`.
+    #[test]
+    fn committed_contract_is_current() {
+        let generated = ApiDoc::openapi().to_pretty_json().expect("serialize contract");
+        let committed = include_str!("../../../openapi.json");
+        assert_eq!(
+            generated.trim_end(),
+            committed.trim_end(),
+            "openapi.json is stale — run `cargo run -p grid0-server -- openapi > openapi.json`",
+        );
+    }
+}
