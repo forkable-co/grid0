@@ -1,0 +1,26 @@
+# grid0's client-side engine: the SAME headless GridCraft engine the server drives
+# (crates/server/src/commands.rs), compiled to WebAssembly so the SPA can apply an
+# edit and re-read the grid locally (instant typing) with the server as the
+# persistence/export authority. Built for wasm32 and consumed by web/; never by the
+# server build — hence its own workspace. See docs/adr/0003-client-wasm-engine.md.
+[package]
+name = "grid0-wasm"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+# cdylib for the wasm-bindgen build; rlib so the pure-Rust bridge can be unit-tested
+# natively with `cargo test`.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The same engine, at the same pinned rev, as the server (crates/server/Cargo.toml).
+gridcraft-engine = { git = "https://github.com/forkable-co/gridcraft", rev = "fc9fd456b70041e7beced6d295085b83349c3ea3" }
+wasm-bindgen = "=0.2.127"
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
