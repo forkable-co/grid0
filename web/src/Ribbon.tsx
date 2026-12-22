@@ -16,6 +16,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { CellInfo, EngineCmd } from "./api";
 import { RIBBON } from "./ribbonLayout";
+import { Icon } from "./Icon";
+import { iconForCommand } from "./icons";
 
 type Picker =
   | { kind: "options"; paramKey: string; options: { label: string; value: string | number }[] }
@@ -174,10 +176,11 @@ export function Ribbon({
                     ? info.disabled_reason || `${it.label} (${it.command})`
                     : `${it.label} — not in this engine build`;
                 const title = enabled ? `${it.label} (${it.command})` : `${it.label} — ${reason}`;
+                const icon = iconForCommand(it.command);
                 return (
                   <span className="ribbon-item" key={it.command}>
                     <button
-                      className={`ribbon-btn${armed ? " armed" : ""}${picker ? " has-caret" : ""}`}
+                      className={`ribbon-btn has-icon${armed ? " armed" : ""}${picker ? " rb-has-menu" : ""}`}
                       disabled={!enabled || busy}
                       title={title}
                       aria-haspopup={picker ? "menu" : undefined}
@@ -188,8 +191,11 @@ export function Ribbon({
                           : fire(it.command)
                       }
                     >
-                      <span className="rb-label">{it.label}</span>
-                      {picker && <span className="rb-caret">▾</span>}
+                      {icon && <Icon name={icon} className="rb-icon" />}
+                      <span className="rb-label">
+                        {it.label}
+                        {picker && <span className="rb-caret">▾</span>}
+                      </span>
                     </button>
                     {picker && openPicker === it.command && (
                       <PickerMenu
