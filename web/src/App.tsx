@@ -566,6 +566,32 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     setEditing({ r, c });
   }
 
+  // Apply one or more engine commands in the client engine for an instant repaint,
+  // when it is live and in sync with the server. Runs the SAME id/params the server
+  // gets, then repaints the grid from the local read — no server round-trip. Returns
+  // true if it painted (the engine stays in sync; the caller skips the server grid
+  // reload); false means fall back to the server as the display source. If a local
+  // command fails mid-sequence the engine may be half-applied, so it is marked stale
+  // to force a re-seed before the next local edit.
+  function applyLocal(cmds: { command: string; params: unknown }[]): boolean {
+    const eng = engineRef.current;
+    if (!eng?.ready || localStale.current) return false;
+    let changed = false;
+    for (const { command, params } of cmds) {
+      const out = eng.execute(command, params);
+      if (!out) {
+        localStale.current = true; // half-applied; re-seed before trusting it again
+        return false;
+      }
+      if (out.changed) changed = true;
+    }
+    if (!changed) return false; // nothing changed locally — let the server decide
+    const g = eng.read(activeSheet, range);
+    if (!g) return false;
+    setGrid(g);
+    return true;
+  }
+
   async function writeCell(r: number, c: number, value: string) {
     const prev = cellStr(grid?.inputs?.[r]?.[c]);
     const ref = `${colLabel(c)}${r + 1}`;
@@ -782,12 +808,28 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     setSel({ r: er, c: ec });
     setBusy(true);
     setStatus(null);
+    // Instant local apply: the same setValues (+ clear, for a cut) in the client
+    // engine, repainted before the server round-trip.
+    const localApplied = applyLocal(
+      clearSource
+        ? [
+            { command: "range.setValues", params: { range: origin, values } },
+            { command: "edit.clearContents", params: { range: clearSource } },
+          ]
+        : [{ command: "range.setValues", params: { range: origin, values } }],
+    );
     try {
       const paste = await api.runEngine(workbook.id, "range.setValues", { range: origin, values }, version);
       let v = paste.version;
       if (!paste.outcome.ok) {
         setStatus(`paste: ${paste.outcome.message ?? "could not paste here"}`);
         setVersion(v);
+        if (localApplied) {
+          // We painted a paste the server refused — restore its truth and re-seed.
+          localStale.current = true;
+          await load();
+          await loadCell(origin);
+        }
         return;
       }
       if (clearSource) {
@@ -798,10 +840,16 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
       }
       setVersion(v);
       onError("");
-      localStale.current = true; // paste bypassed the client engine; re-seed before the next local edit
-      await load();
+      // In sync iff we applied the same commands locally; otherwise re-seed later.
+      localStale.current = !localApplied;
+      if (!localApplied) await load(); // server is the display source otherwise
       await loadCell(origin);
     } catch (e) {
+      if (localApplied) {
+        localStale.current = true;
+        await seedLocal();
+        await load();
+      }
       onError(e instanceof ApiError ? `paste: ${e.message}` : String(e));
     } finally {
       setBusy(false);
@@ -937,18 +985,23 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   async function runCommand(command: string, params: Record<string, unknown> = {}) {
     setBusy(true);
     setStatus(null);
+    // Instant local apply: run the same command in the client engine and repaint
+    // now, before the server round-trip (ribbon formatting, insert/delete lines, …).
+    const localArgs = { range: selRange, ...params };
+    const localApplied = applyLocal([{ command, params: localArgs }]);
     try {
       const { version: v, outcome, canUndo: cu, canRedo: cr } = await api.runEngine(
         workbook.id,
         command,
-        { range: selRange, ...params },
+        localArgs,
         version,
       );
       setVersion(v);
       applyHistoryFlags(cu, cr);
       if (outcome.changed) {
         onError("");
-        localStale.current = true; // this edit bypassed the client engine; re-seed before the next local edit
+        // In sync iff we applied the same command locally; otherwise re-seed later.
+        localStale.current = !localApplied;
         await loadCatalog();
         const active = await loadSheets(); // may have added/removed/renamed a sheet
         if (active !== null && active !== activeSheet) {
@@ -956,17 +1009,32 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
           // effect keyed on activeSheet reloads the grid and selection.
           setActiveSheet(active);
         } else {
+          if (!localApplied) await load(); // server is the display source otherwise
+          await loadCell(selRef);
+        }
+      } else {
+        // Server reports no change. If we optimistically painted a local change,
+        // the engine now disagrees with the server — restore its truth and re-seed.
+        if (localApplied) {
+          localStale.current = true;
           await load();
           await loadCell(selRef);
         }
-      } else if (!outcome.ok) {
-        setStatus(`${command}: ${outcome.message ?? "could not run here"}`);
-      } else if (outcome.ui.some((u) => u.startsWith("dialog"))) {
-        setStatus(`${command} opens a dialog — not available in v0 (server-side engine).`);
-      } else {
-        setStatus(`${command}: no change (view-only or needs the full app).`);
+        if (!outcome.ok) {
+          setStatus(`${command}: ${outcome.message ?? "could not run here"}`);
+        } else if (outcome.ui.some((u) => u.startsWith("dialog"))) {
+          setStatus(`${command} opens a dialog — not available in v0 (server-side engine).`);
+        } else {
+          setStatus(`${command}: no change (view-only or needs the full app).`);
+        }
       }
     } catch (e) {
+      // The optimistic local state may now disagree with the server; re-seed from it.
+      if (localApplied) {
+        localStale.current = true;
+        await seedLocal();
+        await load();
+      }
       onError(e instanceof ApiError ? `${command}: ${e.message}` : String(e));
     } finally {
       setBusy(false);
