@@ -219,7 +219,10 @@ table.sheet th.selhdr { background: var(--accent-weak); color: var(--accent); }
   flex-wrap: wrap;
   gap: 0.15rem;
   flex: 1;
-  align-content: flex-start;
+  /* Centre the icon row(s) in the group's height, like the Home FormatBar —
+     otherwise a single row sits pinned to the top with a gap below it. */
+  align-content: center;
+  align-items: center;
   max-width: 300px;
   overflow: hidden;
 }
