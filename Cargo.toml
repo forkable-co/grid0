@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/server"]
+members = ["crates/server", "crates/grid0-sheet"]
 
 [workspace.package]
 version = "0.0.0"
@@ -30,6 +30,9 @@ zero-command = { git = "https://github.com/forkable-co/0-libs", rev = "f34d97aa6
 # crate is NOT pulled in (grid0 is server-side), so gridcraft's egui/winit patches
 # are not needed here.
 gridcraft-engine = { git = "https://github.com/forkable-co/gridcraft", rev = "fc9fd456b70041e7beced6d295085b83349c3ea3" }
+# Shared engine-only sheet logic (format gateway + grid read), used by the server
+# and the client WASM engine (ADR 0003).
+grid0-sheet = { path = "crates/grid0-sheet" }
 
 # --- Third-party (versions aligned with 0-libs) ---------------------------------
 axum = "0.8"

@@ -1,0 +1,15 @@
+# Shared, engine-only sheet logic: the format gateway and the grid/cell read
+# builders that both the server (crates/server) and the client WASM engine
+# (crates/grid0-wasm) drive, so there is one source of truth for how grid0 maps
+# formats and shapes `workbook.read` (ADR 0003). Depends only on the engine +
+# serde, so it builds for wasm32 as well as native.
+[package]
+name = "grid0-sheet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+gridcraft-engine = { workspace = true }
+serde_json = { workspace = true }

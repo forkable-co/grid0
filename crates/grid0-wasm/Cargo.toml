@@ -19,6 +19,9 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # The same engine, at the same pinned rev, as the server (crates/server/Cargo.toml).
 gridcraft-engine = { git = "https://github.com/forkable-co/gridcraft", rev = "fc9fd456b70041e7beced6d295085b83349c3ea3" }
+# Shared engine-only sheet logic (format gateway + grid read), also used by the
+# server, so the two stay one source of truth (ADR 0003).
+grid0-sheet = { path = "../grid0-sheet" }
 wasm-bindgen = "=0.2.127"
 serde_json = "1"
 
