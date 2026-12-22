@@ -147,6 +147,78 @@ export function Ribbon({
     onRun(command, params);
   }
 
+  const enabledOf = (command: string) => catalogLoaded && (catalog[command]?.enabled ?? false);
+  const titleOf = (command: string, label: string) => {
+    if (enabledOf(command)) return label;
+    const info = catalog[command];
+    const reason = !catalogLoaded ? "loading…" : info ? info.disabled_reason || "unavailable" : "not in this build";
+    return `${label} — ${reason}`;
+  };
+
+  // One ribbon button. Small (icon-only, label in the tooltip) by default — like a
+  // real ribbon — or `big` (icon over label) for a headline action. A command with
+  // a picker (colour/options) opens its menu; a toggle reflects the active cell.
+  function btn(command: string, label: string, opts: { toggle?: boolean; glyph?: string; big?: boolean } = {}) {
+    const enabled = enabledOf(command);
+    const picker = PICKERS[command];
+    const armed = enabled && (opts.toggle ?? false) && activeState(command, cellInfo);
+    const icon = iconForCommand(command);
+    const cls = opts.big
+      ? `ribbon-btn has-icon${armed ? " armed" : ""}`
+      : `fb-btn${armed ? " fb-toggle active" : ""}${picker ? " fb-menu-btn" : ""}`;
+    return (
+      <span className="ribbon-item" key={command}>
+        <button
+          className={cls}
+          disabled={!enabled || busy}
+          title={titleOf(command, label)}
+          aria-label={label}
+          aria-pressed={opts.toggle ? armed : undefined}
+          aria-haspopup={picker ? "menu" : undefined}
+          aria-expanded={picker ? openPicker === command : undefined}
+          onClick={() => (picker ? setOpenPicker(openPicker === command ? null : command) : fire(command))}
+        >
+          {icon ? (
+            <Icon name={icon} className={opts.big ? "rb-icon" : undefined} />
+          ) : (
+            <span className="fb-glyph">{opts.glyph ?? label}</span>
+          )}
+          {opts.big && <span className="rb-label">{label}</span>}
+          {picker && <span className="rb-caret">▾</span>}
+        </button>
+        {picker && openPicker === command && (
+          <PickerMenu picker={picker} onPick={(value) => fire(command, { [picker.paramKey]: value })} />
+        )}
+      </span>
+    );
+  }
+
+  // A native dropdown (font / size / number format) — compact, with the active
+  // cell's current value shown.
+  function sel(command: string, paramKey: string, options: (string | number)[], value: string, width: string, numeric = false) {
+    return (
+      <select
+        className={`fb-select ${width}`}
+        title={titleOf(command, paramKey)}
+        value={options.map(String).includes(value) ? value : ""}
+        disabled={!enabledOf(command) || busy}
+        onChange={(e) => e.target.value && fire(command, { [paramKey]: numeric ? Number(e.target.value) : e.target.value })}
+      >
+        <option value="" disabled>
+          {value || "—"}
+        </option>
+        {options.map((o) => (
+          <option key={o} value={o}>
+            {o}
+          </option>
+        ))}
+      </select>
+    );
+  }
+
+  const font = cellInfo?.style?.font?.name ?? "";
+  const size = cellInfo?.style?.font?.size;
+
   return (
     <div className="ribbon" ref={ribbonRef}>
       <div className="ribbon-tabs">
@@ -160,57 +232,109 @@ export function Ribbon({
         </span>
       </div>
 
-      <div className="ribbon-groups">
-        {current.groups.map((g) => (
-          <div className="ribbon-group" key={g.name}>
-            <div className="ribbon-buttons">
-              {g.items.map((it) => {
-                const info = catalog[it.command];
-                const picker = PICKERS[it.command];
-                // Enabled straight from the engine: unknown-until-loaded ⇒ disabled.
-                const enabled = catalogLoaded && (info?.enabled ?? false);
-                const armed = enabled && activeState(it.command, cellInfo);
-                const reason = !catalogLoaded
-                  ? "loading…"
-                  : info
-                    ? info.disabled_reason || `${it.label} (${it.command})`
-                    : `${it.label} — not in this engine build`;
-                const title = enabled ? `${it.label} (${it.command})` : `${it.label} — ${reason}`;
-                const icon = iconForCommand(it.command);
-                return (
-                  <span className="ribbon-item" key={it.command}>
-                    <button
-                      className={`ribbon-btn has-icon${armed ? " armed" : ""}${picker ? " rb-has-menu" : ""}`}
-                      disabled={!enabled || busy}
-                      title={title}
-                      aria-haspopup={picker ? "menu" : undefined}
-                      aria-expanded={picker ? openPicker === it.command : undefined}
-                      onClick={() =>
-                        picker
-                          ? setOpenPicker(openPicker === it.command ? null : it.command)
-                          : fire(it.command)
-                      }
-                    >
-                      {icon && <Icon name={icon} className="rb-icon" />}
-                      <span className="rb-label">
-                        {it.label}
-                        {picker && <span className="rb-caret">▾</span>}
-                      </span>
-                    </button>
-                    {picker && openPicker === it.command && (
-                      <PickerMenu
-                        picker={picker}
-                        onPick={(value) => fire(it.command, { [picker.paramKey]: value })}
-                      />
-                    )}
-                  </span>
-                );
-              })}
-            </div>
-            <div className="ribbon-group-name">{g.name}</div>
+      {tab === "Home" ? (
+        <div className="ribbon-groups formatbar">
+          <div className="ribbon-group">
+            {btn("edit.paste", "Paste", { big: true })}
+            <div className="ribbon-group-name">Clipboard</div>
           </div>
-        ))}
-      </div>
+          <div className="ribbon-group">
+            <div className="fb-rows">
+              <div className="fb-row">
+                {btn("edit.cut", "Cut", { glyph: "✂" })}
+                {btn("edit.copy", "Copy", { glyph: "⧉" })}
+                {btn("edit.formatPainter", "Format Painter", {})}
+              </div>
+            </div>
+            <div className="ribbon-group-name">&nbsp;</div>
+          </div>
+          <div className="ribbon-group">
+            <div className="fb-rows">
+              <div className="fb-row">
+                {sel("home.fontName", "name", FONTS, font, "fb-font")}
+                {sel("home.fontSize", "size", SIZES, size != null ? String(size) : "", "fb-size", true)}
+                {btn("home.increaseFontSize", "Grow font", { glyph: "A▴" })}
+                {btn("home.decreaseFontSize", "Shrink font", { glyph: "A▾" })}
+              </div>
+              <div className="fb-row">
+                {btn("home.bold", "Bold", { toggle: true, glyph: "B" })}
+                {btn("home.italic", "Italic", { toggle: true, glyph: "I" })}
+                {btn("home.underline", "Underline", { toggle: true, glyph: "U" })}
+                {btn("home.strikethrough", "Strikethrough", { toggle: true, glyph: "S" })}
+                {btn("home.borders", "Borders", {})}
+                {btn("home.fontColor", "Font Color", {})}
+                {btn("home.fillColor", "Fill Color", {})}
+              </div>
+            </div>
+            <div className="ribbon-group-name">Font</div>
+          </div>
+          <div className="ribbon-group">
+            <div className="fb-rows">
+              <div className="fb-row">
+                {btn("home.alignTop", "Top Align", { toggle: true, glyph: "⤒" })}
+                {btn("home.alignMiddle", "Middle Align", { toggle: true, glyph: "≡" })}
+                {btn("home.alignBottom", "Bottom Align", { toggle: true, glyph: "⤓" })}
+                {btn("home.wrapText", "Wrap Text", { toggle: true })}
+              </div>
+              <div className="fb-row">
+                {btn("home.alignLeft", "Align Left", { toggle: true })}
+                {btn("home.alignCenter", "Center", { toggle: true })}
+                {btn("home.alignRight", "Align Right", { toggle: true })}
+                {btn("home.decreaseIndent", "Decrease Indent", {})}
+                {btn("home.increaseIndent", "Increase Indent", {})}
+                {btn("home.mergeCenter", "Merge & Center", {})}
+              </div>
+            </div>
+            <div className="ribbon-group-name">Alignment</div>
+          </div>
+          <div className="ribbon-group">
+            <div className="fb-rows">
+              <div className="fb-row">{sel("home.numberFormat", "format", NUMBER_FORMATS, "", "fb-numfmt")}</div>
+              <div className="fb-row">
+                {btn("home.accounting", "Accounting", { glyph: "$" })}
+                {btn("home.percent", "Percent", { glyph: "%" })}
+                {btn("home.comma", "Comma Style", { glyph: "," })}
+                {btn("home.increaseDecimal", "Increase Decimal", { glyph: "→.0" })}
+                {btn("home.decreaseDecimal", "Decrease Decimal", { glyph: ".0←" })}
+              </div>
+            </div>
+            <div className="ribbon-group-name">Number</div>
+          </div>
+          <div className="ribbon-group">
+            <div className="fb-rows">
+              <div className="fb-row">
+                {btn("home.insertCells", "Insert Cells", { glyph: "⊞" })}
+                {btn("home.deleteCells", "Delete Cells", { glyph: "⌦" })}
+                {btn("home.formatCells", "Format Cells", { glyph: "⚙" })}
+              </div>
+            </div>
+            <div className="ribbon-group-name">Cells</div>
+          </div>
+          <div className="ribbon-group">
+            <div className="fb-rows">
+              <div className="fb-row">
+                {btn("formulas.autoSum", "AutoSum", { glyph: "Σ" })}
+                {btn("edit.clearContents", "Clear", {})}
+                {btn("data.sortAscending", "Sort A→Z", {})}
+                {btn("data.filter", "Filter", { toggle: true, glyph: "▽" })}
+                {btn("edit.find", "Find", {})}
+              </div>
+            </div>
+            <div className="ribbon-group-name">Editing</div>
+          </div>
+        </div>
+      ) : (
+        <div className="ribbon-groups">
+          {current.groups.map((g) => (
+            <div className="ribbon-group" key={g.name}>
+              <div className="ribbon-buttons">
+                {g.items.map((it) => btn(it.command, it.label, {}))}
+              </div>
+              <div className="ribbon-group-name">{g.name}</div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
