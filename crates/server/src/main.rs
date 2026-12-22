@@ -20,6 +20,7 @@ mod config;
 mod error;
 mod format;
 mod openapi;
+mod pdf;
 mod routes;
 mod store;
 

@@ -409,8 +409,19 @@ pub async fn download(
         .await?
         .ok_or(AppError::NotFound)?;
     let target = format::normalize(q.format.as_deref().unwrap_or(&doc.format));
-    let out = if target == doc.format {
-        doc.bytes
+    // PDF is an export-only format: it does not round-trip back into the workbook
+    // model, so it is not in the io-codec set the `format` gateway writes. The
+    // engine's `print` module renders the whole workbook to PDF server-side (see
+    // `crate::pdf`) — charts, images and all — with no filesystem access.
+    let (out, content_type) = if target == "pdf" {
+        let wb = format::read(&doc.format, &doc.bytes).map_err(|e| {
+            AppError::Internal(anyhow::anyhow!("stored workbook failed to parse: {e}"))
+        })?;
+        let bytes = crate::pdf::render(&wb, &doc.title)
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("PDF export failed: {e}")))?;
+        (bytes, crate::pdf::CONTENT_TYPE.to_string())
+    } else if target == doc.format {
+        (doc.bytes, format::content_type(&target).to_string())
     } else {
         if !format::is_exportable(&target) {
             return Err(AppError::BadRequest("unsupported target format"));
@@ -418,12 +429,13 @@ pub async fn download(
         let wb = format::read(&doc.format, &doc.bytes).map_err(|e| {
             AppError::Internal(anyhow::anyhow!("stored workbook failed to parse: {e}"))
         })?;
-        format::write(&target, &wb)
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("export failed: {e}")))?
+        let bytes = format::write(&target, &wb)
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("export failed: {e}")))?;
+        (bytes, format::content_type(&target).to_string())
     };
     Ok((
         [
-            (header::CONTENT_TYPE, format::content_type(&target).to_string()),
+            (header::CONTENT_TYPE, content_type),
             (
                 header::CONTENT_DISPOSITION,
                 format!("attachment; filename=\"workbook.{target}\""),

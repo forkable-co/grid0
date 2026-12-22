@@ -9,8 +9,9 @@
 //! `engine.execute` bridges the engine's **entire** command catalog
 //! (`Session::execute_headless`): rather than hand-wrapping each of GridCraft's
 //! command modules, one command forwards a `{ command, params }` call to the
-//! engine. `engine.commands` lists that catalog. `workbook.inspect` /
-//! `workbook.html` are convenience **reads** over the same session.
+//! engine. `engine.commands` lists that catalog. `workbook.inspect`,
+//! `workbook.html` and `workbook.pdf` are convenience **reads** over the same
+//! session.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -192,6 +193,7 @@ pub fn registry() -> Registry<WorkbookCtx> {
     r.register(Arc::new(WorkbookRead));
     r.register(Arc::new(WorkbookCell));
     r.register(Arc::new(WorkbookHtml));
+    r.register(Arc::new(WorkbookPdf));
     r
 }
 
@@ -385,6 +387,36 @@ impl Command<WorkbookCtx> for WorkbookHtml {
     }
 }
 
+/// `workbook.pdf` — the whole workbook rendered to a PDF document, base64-encoded.
+/// The headless mirror of GridCraft's File › Export › PDF: every sheet is drawn
+/// (cells, charts, images, shapes), honouring each sheet's Page Setup, with no
+/// window and no filesystem. A non-writing read. The HTTP download endpoint
+/// (`GET /v1/workbooks/{id}/download?format=pdf`) serves the same bytes raw; this
+/// gives agents and the CLI the base64 form, as the engine's own `exportPdf` does.
+struct WorkbookPdf;
+
+#[async_trait]
+impl Command<WorkbookCtx> for WorkbookPdf {
+    fn meta(&self) -> CommandMeta {
+        cmd_meta(
+            "workbook.pdf",
+            "The whole workbook rendered to a PDF document (base64), honouring each sheet's Page Setup.",
+            "{}",
+            false,
+        )
+    }
+
+    async fn run(&self, ctx: &WorkbookCtx, _params: Value) -> Result<Value, CommandError> {
+        let session = ctx.lock()?;
+        let doc = session
+            .active()
+            .ok_or_else(|| CommandError::Failed("no workbook open".into()))?;
+        let bytes = crate::pdf::render(&doc.wb, &doc.display_title()).map_err(CommandError::Failed)?;
+        let base64 = gridcraft_engine::io::base64_encode(&bytes);
+        Ok(json!({ "base64": base64, "bytes": bytes.len() }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,6 +509,22 @@ mod tests {
             html.to_ascii_lowercase().contains("<table") || html.contains("<"),
             "renders some HTML markup"
         );
+    }
+
+    #[tokio::test]
+    async fn workbook_pdf_renders_a_pdf_document() {
+        // The headless PDF export: a read (no edit) that returns a base64 PDF
+        // document. Agents/CLI get the bytes this way; the download endpoint
+        // serves the same bytes raw.
+        let ctx = WorkbookCtx::new_blank("xlsx");
+        let out = registry()
+            .dispatch(&ctx, "workbook.pdf", json!({}), false)
+            .await
+            .expect("workbook.pdf runs without edit");
+        let b64 = out["base64"].as_str().expect("base64 string");
+        let bytes = gridcraft_engine::io::base64_decode(b64).expect("valid base64");
+        assert!(bytes.starts_with(b"%PDF"), "decodes to a PDF document");
+        assert_eq!(out["bytes"].as_u64(), Some(bytes.len() as u64), "byte count matches");
     }
 
     #[tokio::test]
