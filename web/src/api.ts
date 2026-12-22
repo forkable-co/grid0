@@ -217,6 +217,17 @@ export const api = {
     req<HistoryResult>("POST", `/v1/workbooks/${id}/undo`, { expected_version: expectedVersion }),
   redo: (id: string, expectedVersion: number) =>
     req<HistoryResult>("POST", `/v1/workbooks/${id}/redo`, { expected_version: expectedVersion }),
+
+  // The workbook's stored bytes (its original format), to seed the client-side
+  // WASM engine (see engine.ts). The format is the workbook's `format` field.
+  rawBytes: async (id: string): Promise<Uint8Array> => {
+    const res = await fetch(`/v1/workbooks/${id}/raw`, { credentials: "include" });
+    if (!res.ok) {
+      if (res.status === 401) onUnauthorized?.();
+      throw new ApiError(res.status, res.statusText);
+    }
+    return new Uint8Array(await res.arrayBuffer());
+  },
 };
 
 export interface CellInfo {

@@ -8,9 +8,9 @@ name: CI
 # a Postgres service, via rust-ci. grid0 connects as the NOSUPERUSER `grid0_app`
 # role (RLS enforced); db/init/01-app-role.sql creates it as the superuser.
 #
-# web: the SPA build (`pnpm build`), via web-ci. grid0 v0 is server-authoritative
-# (the engine runs server-side; no client-side wasm engine yet), so no wasm
-# toolchain is wired here — that is a later slice (see .agents-this-repo.md).
+# web: the SPA build (`pnpm build`), via web-ci. The build compiles the
+# client-side engine (crates/grid0-wasm) to wasm first (ADR 0003), so web-ci is
+# given rust_wasm: true + the wasm-bindgen version to install the toolchain.
 #
 # license: cargo-deny enforces deny.toml's licence allow-list over the whole
 # dependency graph (licensing.md: permissive/weak-copyleft, MPL-compatible; no
@@ -59,6 +59,7 @@ jobs:
               - '.github/workflows/ci.yml'
             web:
               - 'web/**'
+              - 'crates/grid0-wasm/**'
               - '.github/workflows/ci.yml'
 
   # The heavy tiers skip draft PRs (saving runs on work-in-progress), but still
@@ -85,3 +86,8 @@ jobs:
     uses: forkable-co/0-common-actions/.github/workflows/web-ci.yml@main
     with:
       build_script: build
+      # The SPA build compiles the client-side engine (crates/grid0-wasm) to wasm
+      # first (ADR 0003), so web-ci installs the Rust + wasm32 + wasm-bindgen
+      # toolchain. The wasm-bindgen CLI version must match the crate's pin.
+      rust_wasm: true
+      wasm_bindgen_version: "0.2.127"

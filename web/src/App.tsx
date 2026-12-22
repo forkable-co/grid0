@@ -13,6 +13,7 @@ import {
   type Workbook,
 } from "./api";
 import { Ribbon } from "./Ribbon";
+import { ClientEngine } from "./engine";
 
 // The grid loads a window starting at A1 and grows it lazily as you scroll (or
 // arrow past the edge), up to a cap. True cell virtualization is a later slice;
@@ -379,6 +380,13 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   // The loaded window (grows lazily); the selected cell is kept scrolled into view.
   const [dims, setDims] = useState({ rows: INIT_ROWS, cols: INIT_COLS });
   const selCellRef = useRef<HTMLTableCellElement>(null);
+  // The client-side WASM engine (ADR 0003): applies cell edits locally for instant
+  // feedback, with the server still persisting. `localStale` means a server-driven
+  // op changed the workbook since the engine was seeded, so the next local edit
+  // re-seeds from the server first.
+  const engineRef = useRef<ClientEngine | null>(null);
+  if (engineRef.current === null) engineRef.current = new ClientEngine();
+  const localStale = useRef(true);
   // A live column/row resize drag: `size` (px) updates as the pointer moves and is
   // committed to the engine on mouse-up. Kept here so the grid re-renders smoothly
   // under the drag; a ref mirrors it for the document-level handlers.
@@ -443,8 +451,20 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     }
   }, [workbook.id]);
 
+  // Seed (or re-seed) the client-side engine from the workbook's stored bytes, so
+  // local edits start from the server's truth. Marks `localStale` false on success.
+  const seedLocal = useCallback(async () => {
+    try {
+      const bytes = await api.rawBytes(workbook.id);
+      const ok = await engineRef.current!.load(workbook.format, bytes);
+      localStale.current = !ok;
+    } catch {
+      localStale.current = true;
+    }
+  }, [workbook.id, workbook.format]);
+
   // Workbook identity (or an external version bump): reset to the first sheet and
-  // reload the workbook-wide bits (catalog, sheet list).
+  // reload the workbook-wide bits (catalog, sheet list, client engine).
   useEffect(() => {
     setVersion(workbook.version);
     setCanUndo(workbook.can_undo);
@@ -452,7 +472,9 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     setActiveSheet(0);
     loadCatalog();
     loadSheets();
-  }, [workbook.id, workbook.version, workbook.can_undo, workbook.can_redo, loadCatalog, loadSheets]);
+    localStale.current = true;
+    seedLocal();
+  }, [workbook.id, workbook.version, workbook.can_undo, workbook.can_redo, loadCatalog, loadSheets, seedLocal]);
 
   // Reset the selection when the viewed sheet/workbook changes.
   useEffect(() => {
@@ -548,6 +570,21 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     const prev = cellStr(grid?.inputs?.[r]?.[c]);
     const ref = `${colLabel(c)}${r + 1}`;
     if (value === prev) return; // no change
+    const eng = engineRef.current;
+    // Instant local apply: run the same cell.set in the client engine and repaint
+    // the grid from it, with no server round-trip. Skipped (falls back to a server
+    // reload) when the engine isn't ready or a prior server-driven op left it stale.
+    let localApplied = false;
+    if (eng?.ready && !localStale.current) {
+      const out = eng.execute("cell.set", { sheet: activeSheet, cell: ref, input: value });
+      if (out?.changed) {
+        const g = eng.read(activeSheet, range);
+        if (g) {
+          setGrid(g);
+          localApplied = true;
+        }
+      }
+    }
     setBusy(true);
     try {
       const { version: v, canUndo: cu, canRedo: cr } = await api.setCell(
@@ -559,9 +596,13 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
       );
       setVersion(v);
       applyHistoryFlags(cu, cr);
-      await load();
+      if (!localApplied) await load(); // server is the display source when no local engine
       await loadCell(ref);
     } catch (e) {
+      // The optimistic local state may now disagree with the server; re-seed from it.
+      localStale.current = true;
+      await seedLocal();
+      await load();
       onError(e instanceof ApiError ? `${ref}: ${e.message}` : String(e));
     } finally {
       setBusy(false);
@@ -757,6 +798,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
       }
       setVersion(v);
       onError("");
+      localStale.current = true; // paste bypassed the client engine; re-seed before the next local edit
       await load();
       await loadCell(origin);
     } catch (e) {
@@ -845,6 +887,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
       setCanRedo(res.can_redo);
       if (res.changed) {
         onError("");
+        localStale.current = true; // undo/redo bypassed the client engine; re-seed before the next local edit
         await loadCatalog();
         const active = await loadSheets(); // the undone edit may have added/removed a sheet
         if (active !== null && active !== activeSheet) {
@@ -905,6 +948,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
       applyHistoryFlags(cu, cr);
       if (outcome.changed) {
         onError("");
+        localStale.current = true; // this edit bypassed the client engine; re-seed before the next local edit
         await loadCatalog();
         const active = await loadSheets(); // may have added/removed/renamed a sheet
         if (active !== null && active !== activeSheet) {
