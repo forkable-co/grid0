@@ -301,7 +301,17 @@ table.sheet th.selhdr { background: var(--accent-weak); color: var(--accent); }
 .fb-btn:hover:not(:disabled) { background: var(--surface-3); }
 .fb-btn:disabled { opacity: 0.4; cursor: default; }
 .fb-btn .icon { width: 18px; height: 18px; }
-.fb-btn .fb-glyph { font-size: 0.82rem; line-height: 1; }
+/* Icon-less buttons fall back to a short text label; cap it so a long name
+   (e.g. "Send Backward") stays a compact chip rather than a wide button — the
+   full name is in the tooltip. */
+.fb-btn .fb-glyph {
+  font-size: 0.82rem;
+  line-height: 1;
+  max-width: 7ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .fb-toggle.active { background: var(--accent-weak); border-color: var(--accent); color: var(--accent-ink); }
 .fb-menu-btn { gap: 0.05rem; }
 .rb-caret { pointer-events: none; font-size: 0.5rem; opacity: 0.6; margin-left: 1px; }
