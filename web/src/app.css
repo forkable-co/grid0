@@ -203,12 +203,12 @@ table.sheet th.selhdr { background: var(--accent-weak); color: var(--accent); }
   gap: 0;
   padding: 0.35rem 0.3rem 0.15rem;
   overflow-x: auto;
-  height: 96px; /* fixed, compact ribbon — buttons wrap within, never grow it */
+  /* Height follows the content, so a tab of single-row groups (Formulas, Data, …)
+     is short instead of padded out to the Home tab's two-row height. */
 }
 .ribbon-group {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
   padding: 0 0.6rem;
   border-right: 1px solid var(--line);
   min-width: 0;
@@ -218,11 +218,7 @@ table.sheet th.selhdr { background: var(--accent-weak); color: var(--accent); }
   display: flex;
   flex-wrap: wrap;
   gap: 0.15rem;
-  flex: 1;
-  /* Centre the icon row(s) in the group's height, like the Home FormatBar —
-     otherwise a single row sits pinned to the top with a gap below it. */
-  align-content: center;
-  align-items: center;
+  align-content: flex-start;
   max-width: 300px;
   overflow: hidden;
 }
@@ -231,6 +227,9 @@ table.sheet th.selhdr { background: var(--accent-weak); color: var(--accent); }
   font-size: 0.68rem;
   color: var(--faint);
   padding-top: 0.35rem;
+  /* Keep the label at the group's bottom so labels line up across groups of
+     unequal height, without padding a tab of uniform groups taller. */
+  margin-top: auto;
 }
 .ribbon-btn {
   display: inline-flex;
