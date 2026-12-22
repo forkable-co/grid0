@@ -249,6 +249,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/workbooks/{id}/session/close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * `POST /v1/workbooks/{id}/session/close` — drop the warm session (its last write
+         *     is already persisted). Idempotent.
+         */
+        post: operations["close"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workbooks/{id}/session/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** `POST /v1/workbooks/{id}/session/open` — start or rejoin a live editing session. */
+        post: operations["open"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workbooks/{id}/session/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** `POST /v1/workbooks/{id}/session/run` — run a command against the warm session. */
+        post: operations["run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/workbooks/{id}/undo": {
         parameters: {
             query?: never;
@@ -389,6 +443,29 @@ export interface components {
             expected_version?: number | null;
             /** @description Command parameters; shape depends on the command. */
             params?: Record<string, never>;
+        };
+        /**
+         * @description Body of `…/session/run`: the command, its params, and an optional
+         *     optimistic-concurrency guard (the version the client last saw).
+         */
+        SessionRunReq: {
+            /** @description Command id to run (see `GET /v1/commands`). */
+            command: string;
+            /**
+             * Format: int64
+             * @description The version the client last read; absent = unconditional write.
+             */
+            expected_version?: number | null;
+            /** @description Command parameters; shape depends on the command. */
+            params?: Record<string, never>;
+        };
+        /** @description The state returned when a session opens. */
+        SessionState: {
+            /**
+             * Format: int64
+             * @description The workbook version the warm session is synced to.
+             */
+            version: number;
         };
         SignupReq: {
             display_name: string;
@@ -988,6 +1065,112 @@ export interface operations {
                 content?: never;
             };
             /** @description Stale expected_version (concurrent write) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    close: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workbook id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session closed (or was not open) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    open: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workbook id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Live session opened; current version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionState"];
+                };
+            };
+            /** @description Not found or not viewable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Workbook id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionRunReq"];
+            };
+        };
+        responses: {
+            /** @description Command ran; current/bumped version + result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommandResult"];
+                };
+            };
+            /** @description Unknown command or invalid parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A writing command but caller lacks edit */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Workbook not found or not viewable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Concurrent write; session dropped, reopen */
             409: {
                 headers: {
                     [name: string]: unknown;

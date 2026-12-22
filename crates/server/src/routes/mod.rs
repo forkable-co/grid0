@@ -7,6 +7,7 @@
 
 pub(crate) mod commands;
 pub(crate) mod convert;
+pub(crate) mod session;
 pub(crate) mod workbooks;
 
 use axum::Router;
@@ -38,7 +39,18 @@ pub struct AppState {
     /// doesn't reload the tenant's grant set from Postgres to re-confirm a
     /// permission that hasn't changed.
     pub authz: crate::authz::AuthzCache,
+    /// Warm per-`(tenant, workbook)` editing sessions (ADR 0005, Phase 1): the
+    /// `…/session/*` routes read/edit off an already-parsed engine instead of
+    /// rebuilding one from the stored bytes each request. Save-on-write keeps it
+    /// in step with the store, and an idle sweeper bounds memory.
+    pub live: crate::live::LiveStore,
 }
+
+/// How long a warm editing session may sit idle before the sweeper evicts it
+/// (lossless — every write already persisted).
+const LIVE_SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(900);
+/// How often the idle-session sweeper runs.
+const LIVE_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Build the session-manager layer over a Postgres-backed store.
 ///
@@ -78,10 +90,23 @@ pub fn router(
     sessions: SessionManagerLayer<PostgresStore>,
     web_dist: &str,
 ) -> Router {
+    let live = crate::live::LiveStore::new();
+    // One best-effort idle-session sweeper per process, so warm sessions don't
+    // grow without bound. Writes already persist, so eviction loses nothing.
+    {
+        let sweeper = live.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(LIVE_SWEEP_INTERVAL).await;
+                sweeper.sweep(LIVE_SESSION_TTL);
+            }
+        });
+    }
     let state = AppState {
         store,
         pool,
         authz: crate::authz::AuthzCache::new(AUTHZ_CACHE_TTL),
+        live,
     };
 
     // The built SPA under /app: real files in /app/assets/* are served from disk;
@@ -131,6 +156,9 @@ pub fn router(
             post(workbooks::add_grant).delete(workbooks::remove_grant),
         )
         .route("/v1/workbooks/{id}/commands", post(commands::run_command))
+        .route("/v1/workbooks/{id}/session/open", post(session::open))
+        .route("/v1/workbooks/{id}/session/run", post(session::run))
+        .route("/v1/workbooks/{id}/session/close", post(session::close))
         .fallback(spa_fallback)
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
         .layer(sessions)

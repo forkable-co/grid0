@@ -29,6 +29,9 @@ use utoipa::OpenApi;
         crate::routes::workbooks::redo,
         crate::routes::workbooks::add_grant,
         crate::routes::workbooks::remove_grant,
+        crate::routes::session::open,
+        crate::routes::session::run,
+        crate::routes::session::close,
     ),
     components(schemas(
         crate::auth::AuthResponse,
@@ -43,11 +46,14 @@ use utoipa::OpenApi;
         crate::routes::workbooks::HistoryReq,
         crate::routes::workbooks::HistoryResult,
         crate::routes::workbooks::WorkbookDto,
+        crate::routes::session::SessionState,
+        crate::routes::session::SessionRunReq,
     )),
     tags(
         (name = "auth", description = "Session authentication"),
         (name = "engine", description = "Stateless engine proof"),
         (name = "commands", description = "Workbook command registry"),
+        (name = "editing", description = "Live per-workbook editing sessions"),
         (name = "workbooks", description = "Tenant-scoped workbook resource"),
     ),
 )]

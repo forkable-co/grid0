@@ -80,22 +80,22 @@ pub struct RunReq {
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct CommandResult {
     /// Workbook version after the call (bumped if the command wrote).
-    version: i64,
+    pub(crate) version: i64,
     /// The command's result; shape depends on the command.
     #[schema(value_type = Object)]
-    result: Value,
+    pub(crate) result: Value,
     /// After a successful write: whether there is now an edit to undo. Absent for
     /// a read, a no-op or a refused command.
     #[serde(skip_serializing_if = "Option::is_none")]
-    can_undo: Option<bool>,
+    pub(crate) can_undo: Option<bool>,
     /// After a successful write: whether there is an undone edit to redo. Absent
     /// otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
-    can_redo: Option<bool>,
+    pub(crate) can_redo: Option<bool>,
 }
 
 /// Decide an optimistic-concurrency write against the stored version.
-fn version_ok(expected: Option<i64>, current: i64) -> bool {
+pub(crate) fn version_ok(expected: Option<i64>, current: i64) -> bool {
     match expected {
         None => true,
         Some(v) => v == current,
