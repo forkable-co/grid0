@@ -346,13 +346,19 @@ async fn history_op(
         st.store.undo(user.tenant_id, id, req.expected_version).await?
     };
     match outcome {
-        HistoryMove::Ok { version, label, flags } => Ok(Json(HistoryResult {
-            version,
-            changed: true,
-            label: Some(label),
-            can_undo: flags.can_undo,
-            can_redo: flags.can_redo,
-        })),
+        HistoryMove::Ok { version, label, flags } => {
+            // An undo/redo rewrote the stored bytes, so any warm editing session
+            // (ADR 0005) is now stale: drop it, and the next session/open reloads
+            // from the restored workbook.
+            st.live.remove((user.tenant_id, id));
+            Ok(Json(HistoryResult {
+                version,
+                changed: true,
+                label: Some(label),
+                can_undo: flags.can_undo,
+                can_redo: flags.can_redo,
+            }))
+        }
         HistoryMove::Empty { version, flags } => Ok(Json(HistoryResult {
             version,
             changed: false,

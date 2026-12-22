@@ -19,6 +19,7 @@ mod commands;
 mod config;
 mod error;
 mod format;
+mod live;
 mod openapi;
 mod pdf;
 mod routes;

@@ -609,6 +609,123 @@
         }
       }
     },
+    "/v1/workbooks/{id}/session/close": {
+      "post": {
+        "tags": [
+          "editing"
+        ],
+        "summary": "`POST /v1/workbooks/{id}/session/close` — drop the warm session (its last write\nis already persisted). Idempotent.",
+        "operationId": "close",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Session closed (or was not open)"
+          }
+        }
+      }
+    },
+    "/v1/workbooks/{id}/session/open": {
+      "post": {
+        "tags": [
+          "editing"
+        ],
+        "summary": "`POST /v1/workbooks/{id}/session/open` — start or rejoin a live editing session.",
+        "operationId": "open",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live session opened; current version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionState"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found or not viewable"
+          }
+        }
+      }
+    },
+    "/v1/workbooks/{id}/session/run": {
+      "post": {
+        "tags": [
+          "editing"
+        ],
+        "summary": "`POST /v1/workbooks/{id}/session/run` — run a command against the warm session.",
+        "operationId": "run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionRunReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Command ran; current/bumped version + result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown command or invalid parameters"
+          },
+          "403": {
+            "description": "A writing command but caller lacks edit"
+          },
+          "404": {
+            "description": "Workbook not found or not viewable"
+          },
+          "409": {
+            "description": "Concurrent write; session dropped, reopen"
+          }
+        }
+      }
+    },
     "/v1/workbooks/{id}/undo": {
       "post": {
         "tags": [
@@ -901,6 +1018,45 @@
           }
         }
       },
+      "SessionRunReq": {
+        "type": "object",
+        "description": "Body of `…/session/run`: the command, its params, and an optional\noptimistic-concurrency guard (the version the client last saw).",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "Command id to run (see `GET /v1/commands`)."
+          },
+          "expected_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The version the client last read; absent = unconditional write."
+          },
+          "params": {
+            "type": "object",
+            "description": "Command parameters; shape depends on the command."
+          }
+        }
+      },
+      "SessionState": {
+        "type": "object",
+        "description": "The state returned when a session opens.",
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The workbook version the warm session is synced to."
+          }
+        }
+      },
       "SignupReq": {
         "type": "object",
         "required": [
@@ -988,6 +1144,10 @@
     {
       "name": "commands",
       "description": "Workbook command registry"
+    },
+    {
+      "name": "editing",
+      "description": "Live per-workbook editing sessions"
     },
     {
       "name": "workbooks",
