@@ -14,8 +14,8 @@
 
 use axum::extract::{Path, State};
 use axum::Json;
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tower_sessions::Session;
 use uuid::Uuid;
 use zero_authz::ObjectRef;
@@ -73,15 +73,25 @@ pub struct RunReq {
 }
 
 /// Response of a command run: the workbook's (possibly bumped) version and the
-/// command's own result payload.
-#[derive(utoipa::ToSchema)]
-#[allow(dead_code)]
+/// command's own result payload. `can_undo`/`can_redo` are present only after a
+/// successful write (a non-writing or no-op command omits them) — the handler
+/// serialises this struct, so the published contract matches the response byte
+/// for byte.
+#[derive(Serialize, utoipa::ToSchema)]
 pub struct CommandResult {
     /// Workbook version after the call (bumped if the command wrote).
     version: i64,
     /// The command's result; shape depends on the command.
     #[schema(value_type = Object)]
     result: Value,
+    /// After a successful write: whether there is now an edit to undo. Absent for
+    /// a read, a no-op or a refused command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    can_undo: Option<bool>,
+    /// After a successful write: whether there is an undone edit to redo. Absent
+    /// otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    can_redo: Option<bool>,
 }
 
 /// Decide an optimistic-concurrency write against the stored version.
@@ -110,7 +120,7 @@ pub async fn run_command(
     session: Session,
     Path(id): Path<Uuid>,
     Json(req): Json<RunReq>,
-) -> Result<Json<Value>> {
+) -> Result<Json<CommandResult>> {
     let user = require_user(&session).await?;
     let reg = registry();
     let writes = reg
@@ -211,11 +221,19 @@ pub async fn run_command(
             }
         };
         // After an edit there is always something to undo and nothing to redo.
-        return Ok(Json(
-            json!({ "version": version, "result": result, "can_undo": true, "can_redo": false }),
-        ));
+        return Ok(Json(CommandResult {
+            version,
+            result,
+            can_undo: Some(true),
+            can_redo: Some(false),
+        }));
     }
-    Ok(Json(json!({ "version": stored.version, "result": result })))
+    Ok(Json(CommandResult {
+        version: stored.version,
+        result,
+        can_undo: None,
+        can_redo: None,
+    }))
 }
 
 pub(crate) fn map_cmd_err(e: CommandError) -> AppError {

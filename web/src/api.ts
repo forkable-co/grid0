@@ -1,28 +1,30 @@
-// Thin typed client for the grid0 API. Session auth rides on the cookie, so every
-// request includes credentials. Errors surface the server's shared error shape.
+// Typed grid0 API client, generated from the OpenAPI contract.
 //
-// Shapes the server documents come from the OpenAPI contract (`openapi.json`) via
-// generated types in `./api/schema` — regenerate with `pnpm gen:api`; a Rust test
-// and the build's `gen:api:check` keep both ends in step. Shapes the contract
-// doesn't cover (the engine command catalog / outcome, per-cell reads, the
-// undo/redo result) stay hand-written below.
-import type { components } from "./api/schema";
+// Every documented endpoint is called through openapi-fetch over the generated
+// `./api/schema` types, so each request/response is checked against the
+// contract's `paths`: a wrong path, an unknown body/query field or a mismatched
+// response shape is a *compile error*. Regenerate the types with `pnpm gen:api`;
+// `pnpm typecheck` (run in the build / CI) then holds these call sites to the
+// contract — the same way `gen:api:check` holds the types to `openapi.json`.
+//
+// Session auth rides on the cookie, so every request sends credentials. A 401
+// outside the auth endpoints means the session is gone; a middleware fires the
+// unauthorized handler so the app drops back to login. Shapes the contract
+// deliberately leaves open-ended — the engine command catalog and a command's
+// free-form params/result — stay hand-typed below and are cast at the single
+// boundary (`runCommand`) where they cross into the typed client. The binary
+// endpoints (import/raw/export) aren't JSON, so they stay hand-built fetches.
+import createClient, { type Middleware } from "openapi-fetch";
+import type { paths, components } from "./api/schema";
 
 type Schemas = components["schemas"];
 
 export type Identity = Schemas["AuthResponse"];
 export type Workbook = Schemas["WorkbookDto"];
 export type CommandMeta = Schemas["CommandMetaDoc"];
-
-// Result of an undo/redo: the new version, whether anything moved, the label of
-// the action, and the history flags afterwards.
-export interface HistoryResult {
-  version: number;
-  changed: boolean;
-  label?: string;
-  can_undo: boolean;
-  can_redo: boolean;
-}
+// The undo/redo result is now part of the contract (was hand-written): the new
+// version, whether anything moved, the reversed action's label, history flags.
+export type HistoryResult = Schemas["HistoryResult"];
 
 // One entry of the live GridCraft engine catalog (from `engine.commands`). The
 // ribbon drives label/shortcut/enablement from this so they can never drift from
@@ -61,52 +63,76 @@ export class ApiError extends Error {
 }
 
 // Fired when an authenticated request comes back 401 — i.e. the session is gone
-// (the in-memory store was restarted, or the cookie never stuck). The app uses
-// this to drop back to the login screen instead of leaving a dead workspace
-// where every click silently fails. Auth endpoints are excluded: a failed
-// login/signup is reported by the form itself, not a session expiry.
+// (the store was restarted, or the cookie never stuck). The app uses this to drop
+// back to the login screen instead of leaving a dead workspace where every click
+// silently fails. Auth endpoints are excluded: a failed login/signup is reported
+// by the form itself, not a session expiry.
 let onUnauthorized: (() => void) | null = null;
 export function setUnauthorizedHandler(h: (() => void) | null): void {
   onUnauthorized = h;
 }
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method, credentials: "include" };
-  if (body !== undefined) {
-    init.headers = { "content-type": "application/json" };
-    init.body = JSON.stringify(body);
+// openapi-fetch returns `{ data, error, response }` rather than throwing. Convert
+// that to the throw-on-failure contract the app relies on: `ApiError(status,
+// message)` for any non-2xx (reading the server's shared `{message|error}`
+// body), the typed `data` on success.
+function unwrap<T>(r: { data?: T; error?: unknown; response: Response }): T {
+  if (!r.response.ok) {
+    const e = r.error as { message?: string; error?: string } | null;
+    throw new ApiError(r.response.status, e?.message || e?.error || r.response.statusText);
   }
-  const res = await fetch(path, init);
-  if (!res.ok) {
-    if (res.status === 401 && !path.startsWith("/v1/auth/")) onUnauthorized?.();
-    let msg = res.statusText;
-    try {
-      const j = await res.json();
-      msg = (j && (j.message || j.error)) || msg;
-    } catch {
-      /* non-JSON error body */
+  return r.data as T;
+}
+
+// A 401 outside the auth endpoints means the session expired: drop to login.
+const sessionMiddleware: Middleware = {
+  onResponse({ request, response }) {
+    if (response.status === 401 && !new URL(request.url).pathname.startsWith("/v1/auth/")) {
+      onUnauthorized?.();
     }
-    throw new ApiError(res.status, msg);
-  }
-  if (res.status === 204) return undefined as T;
-  const ct = res.headers.get("content-type") || "";
-  return (ct.includes("application/json") ? await res.json() : await res.text()) as T;
+  },
+};
+
+const client = createClient<paths>({ credentials: "include" });
+client.use(sessionMiddleware);
+
+// Run a command against a workbook. The command id, params and result are
+// open-ended (the engine catalog is dynamic), so the body is assembled here and
+// the result is read by the typed helpers below; the path, `expected_version`
+// and `version`/`can_undo`/`can_redo` are all contract-checked.
+function runCommand(
+  id: string,
+  command: string,
+  params: Record<string, unknown> = {},
+  expectedVersion?: number,
+): Promise<Schemas["CommandResult"]> {
+  return client
+    .POST("/v1/workbooks/{id}/commands", {
+      params: { path: { id } },
+      // `params` is free-form JSON (`object` in the contract); cast at this one boundary.
+      body: {
+        command,
+        params,
+        ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
+      } as unknown as Schemas["RunReq"],
+    })
+    .then(unwrap);
 }
 
 export const api = {
-  me: () => req<Identity>("GET", "/v1/auth/me"),
-  signup: (b: { email: string; display_name: string; password: string; org_name: string }) =>
-    req<Identity>("POST", "/v1/auth/signup", b),
-  login: (b: { email: string; password: string }) =>
-    req<Identity>("POST", "/v1/auth/login", b),
-  logout: () => req<{ ok: boolean }>("POST", "/v1/auth/logout"),
+  me: () => client.GET("/v1/auth/me").then(unwrap),
+  signup: (b: Schemas["SignupReq"]) => client.POST("/v1/auth/signup", { body: b }).then(unwrap),
+  login: (b: Schemas["LoginReq"]) => client.POST("/v1/auth/login", { body: b }).then(unwrap),
+  logout: () => client.POST("/v1/auth/logout").then(unwrap),
 
-  commands: () => req<CommandMeta[]>("GET", "/v1/commands"),
-  listWorkbooks: () => req<Workbook[]>("GET", "/v1/workbooks"),
+  commands: () => client.GET("/v1/commands").then(unwrap),
+  listWorkbooks: () => client.GET("/v1/workbooks").then(unwrap),
   createWorkbook: (title: string, format = "xlsx") =>
-    req<Workbook>("POST", "/v1/workbooks", { title, format }),
-  // Import a spreadsheet file (xlsx/csv/ods/…) as a new workbook. The format is
-  // taken from the filename; the raw bytes are the body (not JSON).
+    client.POST("/v1/workbooks", { body: { title, format } }).then(unwrap),
+
+  // Import a spreadsheet file (xlsx/csv/ods/…) as a new workbook. The raw bytes
+  // are the body (octet-stream, not JSON), so this stays a hand-built fetch; the
+  // format is taken from the filename.
   importWorkbook: async (file: File): Promise<Workbook> => {
     const res = await fetch(`/v1/workbooks/import?filename=${encodeURIComponent(file.name)}`, {
       method: "POST",
@@ -115,6 +141,7 @@ export const api = {
       body: file,
     });
     if (!res.ok) {
+      if (res.status === 401) onUnauthorized?.();
       let msg = res.statusText;
       try {
         const j = await res.json();
@@ -126,58 +153,37 @@ export const api = {
     }
     return res.json() as Promise<Workbook>;
   },
-  getWorkbook: (id: string) => req<Workbook>("GET", `/v1/workbooks/${id}`),
+  getWorkbook: (id: string) =>
+    client.GET("/v1/workbooks/{id}", { params: { path: { id } } }).then(unwrap),
 
   // Run a command against a workbook; returns the (possibly bumped) version + result.
-  runCommand: (
-    id: string,
-    command: string,
-    params: Record<string, unknown> = {},
-    expectedVersion?: number,
-  ) =>
-    req<{ version: number; result: unknown; can_undo?: boolean; can_redo?: boolean }>(
-      "POST",
-      `/v1/workbooks/${id}/commands`,
-      {
-        command,
-        params,
-        ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
-      },
-    ),
+  runCommand,
 
   // A sheet's cells as a grid: display text + editable input, over an explicit range.
   readGrid: (id: string, sheet: number, range: string) =>
-    api
-      .runCommand(id, "workbook.read", { sheet, range })
-      .then((r) => r.result as GridData),
+    runCommand(id, "workbook.read", { sheet, range }).then((r) => r.result as unknown as GridData),
 
   // The engine read-model: sheet names, active sheet, selection, etc.
   inspect: (id: string) =>
-    api.runCommand(id, "workbook.inspect", {}).then((r) => r.result as InspectData),
+    runCommand(id, "workbook.inspect", {}).then((r) => r.result as unknown as InspectData),
 
   // Set one cell's input (text, number or =formula); returns the bumped version
   // and the history flags after the edit.
   setCell: (id: string, sheet: number, cell: string, input: string, expectedVersion: number) =>
-    api
-      .runCommand(
-        id,
-        "engine.execute",
-        { command: "cell.set", params: { sheet, cell, input } },
-        expectedVersion,
-      )
-      .then((r) => ({ version: r.version, canUndo: r.can_undo, canRedo: r.can_redo })),
+    runCommand(id, "engine.execute", { command: "cell.set", params: { sheet, cell, input } }, expectedVersion)
+      // `can_undo`/`can_redo` are omitted on a non-write (contract types them
+      // nullable); normalise the absent flag to `undefined` for the UI.
+      .then((r) => ({ version: r.version, canUndo: r.can_undo ?? undefined, canRedo: r.can_redo ?? undefined })),
 
   // The active cell's value/formula/style, for the ribbon's live state.
   cellInfo: (id: string, sheet: number, cell: string) =>
-    api
-      .runCommand(id, "workbook.cell", { sheet, cell })
-      .then((r) => r.result as CellInfo),
+    runCommand(id, "workbook.cell", { sheet, cell }).then((r) => r.result as unknown as CellInfo),
 
   // The live engine command catalog for this workbook: labels, shortcuts and —
   // crucially — each command's `enabled`/`disabled_reason`, which the ribbon uses
   // to light buttons up instead of a hand-maintained allow-list.
   engineCommands: (id: string) =>
-    api.runCommand(id, "engine.commands", {}).then((r) => r.result as EngineCmd[]),
+    runCommand(id, "engine.commands", {}).then((r) => r.result as unknown as EngineCmd[]),
 
   // Run an engine command against the workbook and return BOTH the (possibly
   // bumped) version and the honest outcome, so the caller can tell a real edit
@@ -189,21 +195,23 @@ export const api = {
     params: Record<string, unknown>,
     expectedVersion: number,
   ) =>
-    api
-      .runCommand(id, "engine.execute", { command, params }, expectedVersion)
-      .then((r) => ({
-        version: r.version,
-        outcome: r.result as CommandOutcome,
-        canUndo: r.can_undo,
-        canRedo: r.can_redo,
-      })),
+    runCommand(id, "engine.execute", { command, params }, expectedVersion).then((r) => ({
+      version: r.version,
+      outcome: r.result as unknown as CommandOutcome,
+      canUndo: r.can_undo ?? undefined,
+      canRedo: r.can_redo ?? undefined,
+    })),
 
   // Undo / redo the last edit. Both are writes: they bump the version and return
   // the history flags (and `changed: false` when the stack was empty).
   undo: (id: string, expectedVersion: number) =>
-    req<HistoryResult>("POST", `/v1/workbooks/${id}/undo`, { expected_version: expectedVersion }),
+    client
+      .POST("/v1/workbooks/{id}/undo", { params: { path: { id } }, body: { expected_version: expectedVersion } })
+      .then(unwrap),
   redo: (id: string, expectedVersion: number) =>
-    req<HistoryResult>("POST", `/v1/workbooks/${id}/redo`, { expected_version: expectedVersion }),
+    client
+      .POST("/v1/workbooks/{id}/redo", { params: { path: { id } }, body: { expected_version: expectedVersion } })
+      .then(unwrap),
 
   // The workbook's stored bytes (its original format), to seed the client-side
   // WASM engine (see engine.ts). The format is the workbook's `format` field.

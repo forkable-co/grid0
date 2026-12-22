@@ -299,9 +299,22 @@ export interface components {
         };
         /**
          * @description Response of a command run: the workbook's (possibly bumped) version and the
-         *     command's own result payload.
+         *     command's own result payload. `can_undo`/`can_redo` are present only after a
+         *     successful write (a non-writing or no-op command omits them) — the handler
+         *     serialises this struct, so the published contract matches the response byte
+         *     for byte.
          */
         CommandResult: {
+            /**
+             * @description After a successful write: whether there is an undone edit to redo. Absent
+             *     otherwise.
+             */
+            can_redo?: boolean | null;
+            /**
+             * @description After a successful write: whether there is now an edit to undo. Absent for
+             *     a read, a no-op or a refused command.
+             */
+            can_undo?: boolean | null;
             /** @description The command's result; shape depends on the command. */
             result: Record<string, never>;
             /**
@@ -339,6 +352,27 @@ export interface components {
              *     is rejected 409, exactly like a writing command.
              */
             expected_version?: number | null;
+        };
+        /**
+         * @description Result of an undo / redo: the new version, whether anything actually moved
+         *     (`changed=false` when the stack was empty), the label of the reversed action,
+         *     and the history flags afterwards. The handler serialises this struct, so the
+         *     published contract matches the response byte for byte.
+         */
+        HistoryResult: {
+            /** @description Whether there is an undone edit to redo. */
+            can_redo: boolean;
+            /** @description Whether there is now an edit to undo. */
+            can_undo: boolean;
+            /** @description Whether an edit was actually undone/redone (false when the stack was empty). */
+            changed: boolean;
+            /** @description The label of the action that moved, when one did. */
+            label?: string | null;
+            /**
+             * Format: int64
+             * @description Workbook version after the move (bumped when something moved).
+             */
+            version: number;
         };
         LoginReq: {
             email: string;
@@ -935,7 +969,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["HistoryResult"];
+                };
             };
             /** @description Caller lacks edit */
             403: {
@@ -981,7 +1017,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["HistoryResult"];
+                };
             };
             /** @description Caller lacks edit */
             403: {
