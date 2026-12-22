@@ -68,6 +68,31 @@ type SaveFilePicker = (options?: {
   types?: { description?: string; accept: Record<string, string[]> }[];
 }) => Promise<FileSystemFileHandle>;
 
+// File System Access API's showOpenFilePicker (same caveats as SaveFilePicker).
+type OpenFilePicker = (options?: {
+  types?: { description?: string; accept: Record<string, string[]> }[];
+  multiple?: boolean;
+}) => Promise<FileSystemFileHandle[]>;
+
+// Extensions the engine can import, for the Open dialog's filter and the <input>.
+const IMPORT_EXTS = [".xlsx", ".xls", ".xlsb", ".xlsm", ".ods", ".csv", ".tsv", ".json", ".html"];
+
+// Copy bytes into a fresh, plain ArrayBuffer — wasm's Uint8Array is backed by
+// ArrayBufferLike (possibly shared), which the Blob / File System Access APIs reject.
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const ab = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(ab).set(bytes);
+  return ab;
+}
+
+// A filename's export format, or null when it isn't one grid0 can write back.
+function extFormat(name: string): string | null {
+  const dot = name.lastIndexOf(".");
+  if (dot < 0) return null;
+  const ext = name.slice(dot + 1).toLowerCase();
+  return (EXPORT_FORMATS as readonly string[]).includes(ext) ? ext : null;
+}
+
 function colLabel(n: number): string {
   let s = "";
   let x = n;
@@ -255,6 +280,9 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
   const [workbooks, setWorkbooks] = useState<Workbook[]>([]);
   const [active, setActive] = useState<Workbook | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The local file a workbook was opened from (File System Access), so Save can
+  // write straight back to it. Tracked per workbook id; null for others.
+  const [openedHandle, setOpenedHandle] = useState<{ id: string; handle: FileSystemFileHandle } | null>(null);
 
   const refresh = useCallback(() => {
     api.listWorkbooks().then(setWorkbooks).catch((e) => setError(String(e)));
@@ -291,10 +319,42 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
     setError(null);
     try {
       const wb = await api.importWorkbook(file);
+      setOpenedHandle(null); // the <input> fallback gives no re-writable handle
       refresh();
       setActive(wb);
     } catch (err) {
       setError(err instanceof ApiError ? `Import failed: ${err.message}` : String(err));
+    }
+  }
+
+  // Open a local file through the File System Access API, keeping its handle so a
+  // later Save writes back to the same file. Falls back to the hidden <input>
+  // (import only, no handle) where the API is absent (Firefox/Safari).
+  async function openFromDisk() {
+    const picker = (window as unknown as { showOpenFilePicker?: OpenFilePicker }).showOpenFilePicker;
+    if (!picker) {
+      fileInput.current?.click();
+      return;
+    }
+    let handle: FileSystemFileHandle;
+    try {
+      [handle] = await picker({
+        types: [{ description: "Spreadsheet", accept: { "application/octet-stream": IMPORT_EXTS } }],
+      });
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return; // dismissed
+      setError(String(e));
+      return;
+    }
+    setError(null);
+    try {
+      const file = await handle.getFile();
+      const wb = await api.importWorkbook(file);
+      setOpenedHandle({ id: wb.id, handle });
+      refresh();
+      setActive(wb);
+    } catch (err) {
+      setError(err instanceof ApiError ? `Open failed: ${err.message}` : String(err));
     }
   }
 
@@ -312,11 +372,11 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
         <input
           ref={fileInput}
           type="file"
-          accept=".xlsx,.xls,.xlsb,.xlsm,.ods,.csv,.tsv,.json,.html"
+          accept={IMPORT_EXTS.join(",")}
           style={{ display: "none" }}
           onChange={onImportFile}
         />
-        <button onClick={() => fileInput.current?.click()}>Import</button>
+        <button onClick={openFromDisk}>Open</button>
         <button onClick={create}>New workbook</button>
         <button className="link" onClick={logout}>
           Sign out
@@ -342,14 +402,29 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
         <main className="gridpane">
           {error && <div className="error">{error}</div>}
           {!active && <p className="muted center">Select or create a workbook.</p>}
-          {active && <Sheet key={active.id} workbook={active} onError={setError} />}
+          {active && (
+            <Sheet
+              key={active.id}
+              workbook={active}
+              onError={setError}
+              fileHandle={openedHandle?.id === active.id ? openedHandle.handle : null}
+            />
+          )}
         </main>
       </div>
     </div>
   );
 }
 
-function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string) => void }) {
+function Sheet({
+  workbook,
+  onError,
+  fileHandle: initialFileHandle,
+}: {
+  workbook: Workbook;
+  onError: (s: string) => void;
+  fileHandle?: FileSystemFileHandle | null;
+}) {
   const [grid, setGrid] = useState<GridData | null>(null);
   const [version, setVersion] = useState(workbook.version);
   // Whether there is an edit to undo / redo (server-tracked history under the
@@ -392,8 +467,18 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   // Which tab is being renamed inline, and the draft name.
   const [renaming, setRenaming] = useState<number | null>(null);
   const [renameValue, setRenameValue] = useState("");
-  // Whether the Download (export) menu is open.
+  // Whether the Save (export) menu is open.
   const [exportOpen, setExportOpen] = useState(false);
+  // The local file this workbook is bound to (opened from disk, or chosen in a
+  // Save-As dialog), with the format to write it in — so Save writes straight back.
+  const [fileHandle, setFileHandle] = useState<{ handle: FileSystemFileHandle; format: string } | null>(null);
+  useEffect(() => {
+    setFileHandle(
+      initialFileHandle
+        ? { handle: initialFileHandle, format: extFormat(initialFileHandle.name) ?? workbook.format }
+        : null,
+    );
+  }, [initialFileHandle, workbook.format]);
   // The loaded window (grows lazily); the selected cell is kept scrolled into view.
   const [dims, setDims] = useState({ rows: INIT_ROWS, cols: INIT_COLS });
   const selCellRef = useRef<HTMLTableCellElement>(null);
@@ -707,8 +792,8 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
   }
 
   // Write already-serialised bytes to a local file via a same-tab <a download>.
-  function blobDownload(bytes: BlobPart, name: string, format: string) {
-    const blob = new Blob([bytes], { type: EXPORT_MIME[format] ?? "application/octet-stream" });
+  function blobDownload(bytes: Uint8Array, name: string, format: string) {
+    const blob = new Blob([toArrayBuffer(bytes)], { type: EXPORT_MIME[format] ?? "application/octet-stream" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -719,46 +804,89 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     URL.revokeObjectURL(url);
   }
 
-  // Save the workbook to a local file. When the client engine is live and in sync,
-  // serialise the bytes in-browser (instant, offline) and write them via the File
-  // System Access API — a native Save dialog, and the file is re-savable — falling
-  // back to a Blob download where that API is absent. When the engine is stale or
-  // unavailable, defer to the server's export endpoint, which is authoritative.
-  async function saveToFile(format: string) {
-    setExportOpen(false);
+  // Bytes for `format`: serialised in-browser when the client engine is live and in
+  // sync (instant, offline), otherwise fetched from the server's export endpoint
+  // (authoritative). null only if both paths fail.
+  async function exportBytes(format: string): Promise<Uint8Array | null> {
     const eng = engineRef.current;
     if (eng?.ready && !localStale.current) {
       const serialised = eng.serialize(format);
-      if (serialised) {
-        // Copy out of (possibly shared) wasm memory into a plain ArrayBuffer so the
-        // bytes satisfy the File System Access / Blob APIs and outlive the engine.
-        const bytes = new Uint8Array(serialised);
-        const name = `${workbook.title}.${format}`;
-        const picker = (window as unknown as { showSaveFilePicker?: SaveFilePicker }).showSaveFilePicker;
-        if (picker) {
-          try {
-            const handle = await picker({
-              suggestedName: name,
-              types: [{ description: format.toUpperCase(), accept: { [EXPORT_MIME[format] ?? "application/octet-stream"]: [`.${format}`] } }],
-            });
-            const w = await handle.createWritable();
-            await w.write(bytes);
-            await w.close();
-            setStatus(`Saved ${name}`);
-          } catch (e) {
-            // A dismissed picker is not an error; any other failure falls back to a download.
-            if (e instanceof DOMException && e.name === "AbortError") return;
-            blobDownload(bytes, name, format);
-            setStatus(`Saved ${name}`);
-          }
-        } else {
-          blobDownload(bytes, name, format);
-          setStatus(`Saved ${name}`);
-        }
-        return;
-      }
+      // Copy out of (possibly shared) wasm memory into a plain ArrayBuffer so the
+      // bytes satisfy the File System Access / Blob APIs and outlive the engine.
+      if (serialised) return new Uint8Array(serialised);
     }
-    download(format); // server export: stale engine, serialise failed, or no engine
+    try {
+      return await api.exportBytes(workbook.id, format);
+    } catch {
+      return null;
+    }
+  }
+
+  // Overwrite a bound file handle in place. Returns false (quietly) if the user
+  // declined the write-permission prompt, true once written.
+  async function writeHandle(handle: FileSystemFileHandle, bytes: Uint8Array): Promise<boolean> {
+    try {
+      const w = await handle.createWritable();
+      await w.write(toArrayBuffer(bytes));
+      await w.close();
+      return true;
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return false;
+      onError(`save: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
+    }
+  }
+
+  // Save As: write the workbook to a newly chosen local file in `format`. Via the
+  // File System Access dialog where present (binding the handle so later Saves
+  // write straight back), else a Blob download; the server <a download> is the
+  // last resort if bytes can't be produced at all.
+  async function saveToFile(format: string) {
+    setExportOpen(false);
+    const bytes = await exportBytes(format);
+    if (!bytes) {
+      download(format);
+      return;
+    }
+    const name = `${workbook.title}.${format}`;
+    const picker = (window as unknown as { showSaveFilePicker?: SaveFilePicker }).showSaveFilePicker;
+    if (!picker) {
+      blobDownload(bytes, name, format);
+      setStatus(`Saved ${name}`);
+      return;
+    }
+    let handle: FileSystemFileHandle;
+    try {
+      handle = await picker({
+        suggestedName: name,
+        types: [{ description: format.toUpperCase(), accept: { [EXPORT_MIME[format] ?? "application/octet-stream"]: [`.${format}`] } }],
+      });
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return; // dismissed
+      blobDownload(bytes, name, format);
+      setStatus(`Saved ${name}`);
+      return;
+    }
+    if (await writeHandle(handle, bytes)) {
+      setFileHandle({ handle, format }); // bind for subsequent Save
+      setStatus(`Saved ${name}`);
+    }
+  }
+
+  // Save (Ctrl/Cmd+S): write straight back to the bound file; with none bound yet,
+  // fall through to Save As in the workbook's native format.
+  async function saveCurrent() {
+    setExportOpen(false);
+    if (!fileHandle) {
+      await saveToFile(workbook.format);
+      return;
+    }
+    const bytes = await exportBytes(fileHandle.format);
+    if (!bytes) {
+      onError("save: could not produce the file");
+      return;
+    }
+    if (await writeHandle(fileHandle.handle, bytes)) setStatus(`Saved ${fileHandle.handle.name}`);
   }
 
   // Commit the formula bar's text to the selected cell, then return focus to the grid.
@@ -940,6 +1068,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
       // Undo (Ctrl/Cmd+Z), redo (Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z).
       if (k === "z" && !e.shiftKey) { e.preventDefault(); history("undo"); return; }
       if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); history("redo"); return; }
+      if (k === "s") { e.preventDefault(); saveCurrent(); return; } // save to the bound file (or Save As)
       // Ctrl/Cmd+V is left to fire the native paste event (onGridPaste), so the OS
       // clipboard — Excel, Sheets, another app — can be read.
     }
@@ -1189,6 +1318,19 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
             <>
               <div className="menu-backdrop" onClick={() => setExportOpen(false)} />
               <div className="ribbon-menu menu-right" role="menu">
+                {fileHandle && (
+                  <>
+                    <button
+                      role="menuitem"
+                      className="ribbon-menu-item"
+                      onClick={saveCurrent}
+                      title="Write back to the opened file (Ctrl+S)"
+                    >
+                      Save to {fileHandle.handle.name}
+                    </button>
+                    <div className="menu-sep" role="separator" />
+                  </>
+                )}
                 {EXPORT_FORMATS.map((f) => (
                   <button
                     key={f}
@@ -1196,7 +1338,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
                     className="ribbon-menu-item"
                     onClick={() => saveToFile(f)}
                   >
-                    .{f}
+                    Save as .{f}
                   </button>
                 ))}
               </div>

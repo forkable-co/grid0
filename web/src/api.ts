@@ -228,6 +228,19 @@ export const api = {
     }
     return new Uint8Array(await res.arrayBuffer());
   },
+
+  // Export bytes in a chosen format via the server's codec (the authoritative
+  // source when the client engine is stale) — used to write back to a local file.
+  exportBytes: async (id: string, format: string): Promise<Uint8Array> => {
+    const res = await fetch(`/v1/workbooks/${id}/download?format=${encodeURIComponent(format)}`, {
+      credentials: "include",
+    });
+    if (!res.ok) {
+      if (res.status === 401) onUnauthorized?.();
+      throw new ApiError(res.status, res.statusText);
+    }
+    return new Uint8Array(await res.arrayBuffer());
+  },
 };
 
 export interface CellInfo {
