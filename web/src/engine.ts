@@ -74,6 +74,18 @@ export class ClientEngine {
     }
   }
 
+  /** Serialise the current workbook to `format` bytes locally (client-side export /
+   *  save to disk). Returns null if the engine isn't ready or the format can't be
+   *  written, so callers fall back to the server's export endpoint. */
+  serialize(format: string): Uint8Array | null {
+    if (!this.editor) return null;
+    try {
+      return this.editor.serialize(format);
+    } catch {
+      return null;
+    }
+  }
+
   free(): void {
     this.editor?.free();
     this.editor = null;
