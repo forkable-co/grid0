@@ -48,8 +48,25 @@ function viewRange(rows: number, cols: number): string {
   return `A1:${colLabel(cols - 1)}${rows}`;
 }
 
-// Formats the server's download endpoint can export to (the round-trippable set).
+// Formats the workbook can export to (the round-trippable set). Saved client-side
+// via the WASM engine when it is live, else via the server's download endpoint.
 const EXPORT_FORMATS = ["xlsx", "csv", "tsv", "json", "html"] as const;
+
+// MIME type per export format, for the File System Access save dialog's filter.
+const EXPORT_MIME: Record<string, string> = {
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  csv: "text/csv",
+  tsv: "text/tab-separated-values",
+  json: "application/json",
+  html: "text/html",
+};
+
+// File System Access API's showSaveFilePicker (not on `Window` in TS's DOM lib, and
+// absent in Firefox/Safari). Reuses the built-in FileSystemFileHandle type.
+type SaveFilePicker = (options?: {
+  suggestedName?: string;
+  types?: { description?: string; accept: Record<string, string[]> }[];
+}) => Promise<FileSystemFileHandle>;
 
 function colLabel(n: number): string {
   let s = "";
@@ -689,6 +706,61 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
     setExportOpen(false);
   }
 
+  // Write already-serialised bytes to a local file via a same-tab <a download>.
+  function blobDownload(bytes: BlobPart, name: string, format: string) {
+    const blob = new Blob([bytes], { type: EXPORT_MIME[format] ?? "application/octet-stream" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  // Save the workbook to a local file. When the client engine is live and in sync,
+  // serialise the bytes in-browser (instant, offline) and write them via the File
+  // System Access API — a native Save dialog, and the file is re-savable — falling
+  // back to a Blob download where that API is absent. When the engine is stale or
+  // unavailable, defer to the server's export endpoint, which is authoritative.
+  async function saveToFile(format: string) {
+    setExportOpen(false);
+    const eng = engineRef.current;
+    if (eng?.ready && !localStale.current) {
+      const serialised = eng.serialize(format);
+      if (serialised) {
+        // Copy out of (possibly shared) wasm memory into a plain ArrayBuffer so the
+        // bytes satisfy the File System Access / Blob APIs and outlive the engine.
+        const bytes = new Uint8Array(serialised);
+        const name = `${workbook.title}.${format}`;
+        const picker = (window as unknown as { showSaveFilePicker?: SaveFilePicker }).showSaveFilePicker;
+        if (picker) {
+          try {
+            const handle = await picker({
+              suggestedName: name,
+              types: [{ description: format.toUpperCase(), accept: { [EXPORT_MIME[format] ?? "application/octet-stream"]: [`.${format}`] } }],
+            });
+            const w = await handle.createWritable();
+            await w.write(bytes);
+            await w.close();
+            setStatus(`Saved ${name}`);
+          } catch (e) {
+            // A dismissed picker is not an error; any other failure falls back to a download.
+            if (e instanceof DOMException && e.name === "AbortError") return;
+            blobDownload(bytes, name, format);
+            setStatus(`Saved ${name}`);
+          }
+        } else {
+          blobDownload(bytes, name, format);
+          setStatus(`Saved ${name}`);
+        }
+        return;
+      }
+    }
+    download(format); // server export: stale engine, serialise failed, or no engine
+  }
+
   // Commit the formula bar's text to the selected cell, then return focus to the grid.
   function commitFormulaBar() {
     writeCell(sel.r, sel.c, fbValue);
@@ -1111,7 +1183,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
         <span className="spacer" />
         <div className="ribbon-item">
           <button className="download-btn" onClick={() => setExportOpen((o) => !o)}>
-            Download ▾
+            Save ▾
           </button>
           {exportOpen && (
             <>
@@ -1122,7 +1194,7 @@ function Sheet({ workbook, onError }: { workbook: Workbook; onError: (s: string)
                     key={f}
                     role="menuitem"
                     className="ribbon-menu-item"
-                    onClick={() => download(f)}
+                    onClick={() => saveToFile(f)}
                   >
                     .{f}
                   </button>
