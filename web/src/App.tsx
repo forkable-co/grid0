@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
 import {
   ApiError,
@@ -10,21 +10,26 @@ import {
   type EngineCmd,
   type GridData,
   type Identity,
+  type SizesData,
   type Workbook,
 } from "./api";
 import { Ribbon } from "./Ribbon";
 import { ClientEngine } from "./engine";
 
-// The grid loads a window starting at A1 and grows it lazily as you scroll (or
-// arrow past the edge), up to a cap. True cell virtualization is a later slice;
-// this already lets you reach far beyond the old fixed 8×30.
-const INIT_ROWS = 40;
+// The grid virtualizes rows (ADR 0004): only the rows in (and just around) the
+// viewport are mounted, inside a spacer sized to the sheet's true extent from
+// `workbook.sizes`, so a tall sheet scrolls with a bounded number of DOM nodes.
+// Row DATA is still read as an A1-origin window that grows as you scroll (served
+// instantly by the WASM engine); columns are not yet virtualized (follow-up).
+const INIT_ROWS = 60;
 const INIT_COLS = 18;
-const MAX_ROWS = 500;
-const MAX_COLS = 52; // through column AZ
-const GROW_ROWS = 40;
+const MAX_ROWS = 1_048_576; // Excel's row maximum — the virtual row extent ceiling
+const MAX_COLS = 52; // through column AZ (columns aren't virtualized yet)
+const GROW_ROWS = 60; // how many rows the loaded data window grows by at a time
 const GROW_COLS = 12;
-const EDGE_PX = 240; // grow once the scroll comes within this of the far edge
+const MIN_VIRTUAL_ROWS = 200; // always offer at least this many rows to scroll
+const OVERSCAN_ROWS = 8; // rows rendered beyond the viewport, each side
+const EDGE_PX = 240; // grow columns once the scroll comes within this of the right edge
 const ROWNUM_W = 44; // width of the row-number gutter (px)
 const MIN_COL_W = 24; // smallest a column can be dragged to (px)
 const MIN_ROW_H = 16; // smallest a row can be dragged to (px)
@@ -479,9 +484,16 @@ function Sheet({
         : null,
     );
   }, [initialFileHandle, workbook.format]);
-  // The loaded window (grows lazily); the selected cell is kept scrolled into view.
+  // The loaded DATA window (A1-origin; grows as you scroll). The RENDER is
+  // virtualized over the sheet's full extent (see the row model below).
   const [dims, setDims] = useState({ rows: INIT_ROWS, cols: INIT_COLS });
-  const selCellRef = useRef<HTMLTableCellElement>(null);
+  // The sheet's scroll geometry (used extent + sparse line sizes, `workbook.sizes`),
+  // the source of truth for the virtual row extent and row offsets.
+  const [sizes, setSizes] = useState<SizesData | null>(null);
+  // The scroll container's current scrollTop + measured height, which drive the
+  // visible row band.
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportH, setViewportH] = useState(600);
   // The client-side WASM engine (ADR 0003): applies cell edits locally for instant
   // feedback, with the server still persisting. `localStale` means a server-driven
   // op changed the workbook since the engine was seeded, so the next local edit
@@ -509,6 +521,53 @@ function Sheet({
   const multi = r0 !== r1 || c0 !== c1;
   // What ribbon commands act on: the whole rectangle when multi-cell, else the cell.
   const selRange = multi ? `${colLabel(c0)}${r0 + 1}:${colLabel(c1)}${r1 + 1}` : selRef;
+
+  // ---- Virtual row model (ADR 0004) ----
+  // The default row height and the sparse per-row overrides from `workbook.sizes`.
+  const dRH = sizes?.defaultRowHeight || 20;
+  const rowOverrides = sizes?.rowHeights ?? {};
+  // How many rows to scroll over: the used extent plus room to grow, never fewer
+  // than a screenful, capped at Excel's row maximum.
+  const rowCount = Math.min(MAX_ROWS, Math.max((sizes?.rows ?? 0) + GROW_ROWS, MIN_VIRTUAL_ROWS));
+  // Overrides sorted by index, so cumulative offsets take one pass.
+  const sortedRowOv = useMemo(
+    () =>
+      Object.entries(rowOverrides)
+        .map(([k, v]) => [Number(k), v] as [number, number])
+        .sort((a, b) => a[0] - b[0]),
+    [rowOverrides],
+  );
+  // A row's height (px): a live resize drag wins, else the sheet's size.
+  const rowHeightAt = (r: number): number =>
+    resize?.kind === "row" && resize.index === r ? resize.size : rowOverrides[r] ?? dRH;
+  // Pixel offset of row r's top = r·default + Σ(override − default) for rows above r.
+  const rowTop = (r: number): number => {
+    let extra = 0;
+    for (const [idx, h] of sortedRowOv) {
+      if (idx < r) extra += h - dRH;
+      else break;
+    }
+    return r * dRH + extra;
+  };
+  const totalHeight = rowTop(rowCount);
+  // The row whose band contains pixel offset y, clamped to the extent.
+  const rowAtOffset = (y: number): number => {
+    let lo = 0;
+    let hi = rowCount - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rowTop(mid + 1) <= y) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  // The rows to actually mount: the viewport band plus an overscan margin.
+  const renderStart = Math.max(0, rowAtOffset(scrollTop) - OVERSCAN_ROWS);
+  const renderEnd = Math.min(rowCount - 1, rowAtOffset(scrollTop + viewportH) + OVERSCAN_ROWS);
+  // A column's width (px): a live resize drag wins, else the loaded size/default.
+  // Columns aren't virtualized, so the loaded window's widths cover them.
+  const colW = (c: number): number =>
+    resize?.kind === "col" && resize.index === c ? resize.size : grid?.colWidths?.[c] ?? grid?.defaultColWidth ?? 64;
 
   const load = useCallback(async () => {
     try {
@@ -602,11 +661,68 @@ function Sheet({
     load();
   }, [load]);
 
-  // Keep the selected cell scrolled into view, so arrow-key nav never leaves it
-  // off-screen as the window grows.
+  // The sheet's scroll geometry: from the local engine when live, else the server.
+  // Reloaded on a version bump, so a resize or a row-extending edit updates the
+  // virtual extent and offsets.
+  const loadSizes = useCallback(async () => {
+    const eng = engineRef.current;
+    if (eng?.ready && !localStale.current) {
+      const z = eng.sizes(activeSheet);
+      if (z) {
+        setSizes(z);
+        return;
+      }
+    }
+    try {
+      setSizes(await api.sizes(workbook.id, activeSheet));
+    } catch {
+      /* keep the prior geometry */
+    }
+  }, [workbook.id, activeSheet]);
   useEffect(() => {
-    selCellRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [sel]);
+    loadSizes();
+  }, [loadSizes, version]);
+
+  // Grow the loaded A1-origin data window so it always covers the rendered band
+  // (the render is virtual, but the data under it still loads from A1 outward).
+  useEffect(() => {
+    if (renderEnd >= dims.rows - 1 && dims.rows < rowCount) {
+      setDims((d) => ({
+        ...d,
+        rows: Math.min(rowCount, Math.max(d.rows + GROW_ROWS, renderEnd + 1 + GROW_ROWS)),
+      }));
+    }
+  }, [renderEnd, rowCount, dims.rows]);
+
+  // Track the scroll container's height so the visible band is right.
+  useEffect(() => {
+    const el = gridRef.current;
+    if (!el) return;
+    const update = () => setViewportH(el.clientHeight);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Keep the selected cell scrolled into view. The cell may be unmounted (outside
+  // the virtual band) or below the loaded window, so this scrolls by the offset
+  // model rather than relying on the DOM node.
+  useEffect(() => {
+    const el = gridRef.current;
+    if (!el) return;
+    const headH = dRH; // the sticky column-header strip is ~one row tall
+    const top = rowTop(sel.r);
+    const bottom = top + rowHeightAt(sel.r);
+    if (top - headH < el.scrollTop) el.scrollTop = Math.max(0, top - headH);
+    else if (bottom > el.scrollTop + el.clientHeight) el.scrollTop = bottom - el.clientHeight;
+    let left = ROWNUM_W;
+    for (let k = 0; k < sel.c; k++) left += colW(k);
+    const right = left + colW(sel.c);
+    if (left - ROWNUM_W < el.scrollLeft) el.scrollLeft = Math.max(0, left - ROWNUM_W);
+    else if (right > el.scrollLeft + el.clientWidth) el.scrollLeft = right - el.clientWidth;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sel.r, sel.c]);
 
   // Keep the formula bar showing the selected cell's raw input — but not while an
   // in-grid edit is open (that input owns the draft then).
@@ -631,11 +747,13 @@ function Sheet({
   // Move the active cell by (dr, dc) from (fromR, fromC), growing the loaded window
   // if it steps past the edge. `extend` keeps the anchor (Shift+arrow range growth).
   function moveSelection(fromR: number, fromC: number, dr: number, dc: number, extend = false) {
-    const nr = Math.min(MAX_ROWS - 1, Math.max(0, fromR + dr));
+    const nr = Math.min(rowCount - 1, Math.max(0, fromR + dr));
     const nc = Math.min(MAX_COLS - 1, Math.max(0, fromC + dc));
     if (nr === fromR && nc === fromC) return;
+    // Columns grow their loaded window here; the loaded ROW window grows via the
+    // render-band effect, and the selection-scroll effect brings `nr` into view.
     setDims((d) => ({
-      rows: nr >= d.rows ? Math.min(MAX_ROWS, d.rows + GROW_ROWS) : d.rows,
+      ...d,
       cols: nc >= d.cols ? Math.min(MAX_COLS, d.cols + GROW_COLS) : d.cols,
     }));
     select(nr, nc, extend);
@@ -648,7 +766,7 @@ function Sheet({
     // Active cell at the top of the column (anchor at the bottom), so the whole
     // loaded column highlights without the view jumping to the far row.
     setSel({ r: 0, c });
-    setAnchor({ r: dims.rows - 1, c });
+    setAnchor({ r: rowCount - 1, c });
     loadCell(`${colLabel(c)}1`);
     gridRef.current?.focus();
   }
@@ -1100,9 +1218,11 @@ function Sheet({
   // Grow the loaded window as the scroll nears the far edge (infinite-scroll).
   function onGridScroll(e: React.UIEvent<HTMLDivElement>) {
     const el = e.currentTarget;
-    if (el.scrollTop + el.clientHeight > el.scrollHeight - EDGE_PX) {
-      setDims((d) => (d.rows < MAX_ROWS ? { ...d, rows: Math.min(MAX_ROWS, d.rows + GROW_ROWS) } : d));
-    }
+    // Drive the virtual row band off the scroll position; the loaded data window
+    // follows via the band effect.
+    setScrollTop(el.scrollTop);
+    setViewportH(el.clientHeight);
+    // Columns aren't virtualized yet, so grow their loaded window near the edge.
     if (el.scrollLeft + el.clientWidth > el.scrollWidth - EDGE_PX) {
       setDims((d) => (d.cols < MAX_COLS ? { ...d, cols: Math.min(MAX_COLS, d.cols + GROW_COLS) } : d));
     }
@@ -1242,16 +1362,8 @@ function Sheet({
     }
   }
 
-  // Current size of a column / row (px), with the in-progress drag overlaid so the
-  // grid tracks the pointer before the change is committed.
-  const colW = (c: number): number =>
-    resize?.kind === "col" && resize.index === c
-      ? resize.size
-      : grid?.colWidths?.[c] ?? grid?.defaultColWidth ?? 64;
-  const rowH = (r: number): number =>
-    resize?.kind === "row" && resize.index === r
-      ? resize.size
-      : grid?.rowHeights?.[r] ?? grid?.defaultRowHeight ?? 20;
+  // (`colW` and the row-height model `rowHeightAt` are defined above, next to the
+  // virtual row model, so the scroll-into-view effect can use them.)
 
   // Start a column/row resize. The document listeners are attached synchronously
   // here (not via an effect) so even a fast drag's move/up are never missed; the
@@ -1262,7 +1374,7 @@ function Sheet({
   function startResize(kind: "col" | "row", index: number, e: ReactMouseEvent) {
     e.preventDefault();
     e.stopPropagation();
-    const start = kind === "col" ? colW(index) : rowH(index);
+    const start = kind === "col" ? colW(index) : rowHeightAt(index);
     const startPos = kind === "col" ? e.clientX : e.clientY;
     const min = kind === "col" ? MIN_COL_W : MIN_ROW_H;
     setResize({ kind, index, size: start });
@@ -1291,8 +1403,13 @@ function Sheet({
     document.addEventListener("mouseup", onUp);
   }
 
-  const rows = Array.from({ length: dims.rows });
+  // The rows actually rendered: the virtual band [renderStart, renderEnd]. Rows
+  // above/below are represented by spacer <tr>s so the scrollbar spans the full
+  // extent while the DOM holds only the viewport.
+  const visibleRows = Array.from({ length: renderEnd - renderStart + 1 }, (_, i) => renderStart + i);
   const cols = Array.from({ length: dims.cols });
+  const topSpacer = rowTop(renderStart);
+  const bottomSpacer = Math.max(0, totalHeight - rowTop(renderEnd + 1));
 
   return (
     <div className="sheetwrap">
@@ -1428,8 +1545,13 @@ function Sheet({
             </tr>
           </thead>
           <tbody>
-            {rows.map((_, r) => (
-              <tr key={r} style={{ height: rowH(r) }}>
+            {topSpacer > 0 && (
+              <tr aria-hidden="true" className="vspacer">
+                <td colSpan={cols.length + 1} style={{ height: topSpacer, padding: 0, border: 0 }} />
+              </tr>
+            )}
+            {visibleRows.map((r) => (
+              <tr key={r} style={{ height: rowHeightAt(r) }}>
                 <th
                   className={`rownum${r >= r0 && r <= r1 ? " selhdr" : ""}`}
                   title="Click to select row · right-click for Insert/Delete"
@@ -1451,7 +1573,6 @@ function Sheet({
                   return (
                     <td
                       key={c}
-                      ref={isSel ? selCellRef : undefined}
                       onMouseDown={(e) => {
                         if (isEditing) return;
                         selecting.current = true;
@@ -1497,6 +1618,11 @@ function Sheet({
                 })}
               </tr>
             ))}
+            {bottomSpacer > 0 && (
+              <tr aria-hidden="true" className="vspacer">
+                <td colSpan={cols.length + 1} style={{ height: bottomSpacer, padding: 0, border: 0 }} />
+              </tr>
+            )}
           </tbody>
         </table>
       </div>

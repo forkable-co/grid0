@@ -167,6 +167,11 @@ export const api = {
   inspect: (id: string) =>
     runCommand(id, "workbook.inspect", {}).then((r) => r.result as unknown as InspectData),
 
+  // A sheet's virtual-scroll geometry (used extent + sparse line sizes), for the
+  // virtualized grid's offset model.
+  sizes: (id: string, sheet: number) =>
+    runCommand(id, "workbook.sizes", { sheet }).then((r) => r.result as unknown as SizesData),
+
   // Set one cell's input (text, number or =formula); returns the bumped version
   // and the history flags after the edit.
   setCell: (id: string, sheet: number, cell: string, input: string, expectedVersion: number) =>
@@ -295,6 +300,18 @@ export interface GridData {
   rowHeights: number[];
   defaultColWidth: number;
   defaultRowHeight: number;
+}
+
+// A sheet's virtual-scroll geometry (from `workbook.sizes`): the used extent
+// (`rows`/`cols` as counts), the pixel defaults, and sparse 0-based index→px
+// override maps for the lines that differ from the default.
+export interface SizesData {
+  rows: number;
+  cols: number;
+  defaultColWidth: number;
+  defaultRowHeight: number;
+  colWidths: Record<string, number>;
+  rowHeights: Record<string, number>;
 }
 
 export interface InspectData {

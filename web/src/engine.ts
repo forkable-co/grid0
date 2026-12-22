@@ -8,7 +8,7 @@
 
 import init, { Editor } from "./wasm/grid0_wasm.js";
 import wasmUrl from "./wasm/grid0_wasm_bg.wasm?url";
-import type { CommandOutcome, GridData } from "./api";
+import type { CommandOutcome, GridData, SizesData } from "./api";
 
 let ready: Promise<void> | null = null;
 
@@ -59,6 +59,16 @@ export class ClientEngine {
     if (!this.editor) return null;
     try {
       return JSON.parse(this.editor.execute(command, JSON.stringify(params ?? {}))) as CommandOutcome;
+    } catch {
+      return null;
+    }
+  }
+
+  /** A sheet's virtual-scroll geometry locally (same shape as `workbook.sizes`). */
+  sizes(sheet: number): SizesData | null {
+    if (!this.editor || !this.ready) return null;
+    try {
+      return JSON.parse(this.editor.sizes(JSON.stringify({ sheet }))) as SizesData;
     } catch {
       return null;
     }
