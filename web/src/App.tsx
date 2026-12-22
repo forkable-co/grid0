@@ -24,13 +24,15 @@ import { ClientEngine } from "./engine";
 const INIT_ROWS = 60;
 const INIT_COLS = 18;
 const MAX_ROWS = 1_048_576; // Excel's row maximum — the virtual row extent ceiling
-const MAX_COLS = 52; // through column AZ (columns aren't virtualized yet)
+const MAX_COLS = 16384; // Excel's column maximum (XFD) — the virtual column extent ceiling
 const GROW_ROWS = 60; // how many rows the loaded data window grows by at a time
 const GROW_COLS = 12;
 const MIN_VIRTUAL_ROWS = 200; // always offer at least this many rows to scroll
+const MIN_VIRTUAL_COLS = 26; // always offer at least this many columns to scroll
 const OVERSCAN_ROWS = 8; // rows rendered beyond the viewport, each side
+const OVERSCAN_COLS = 4; // columns rendered beyond the viewport, each side
 const LOAD_MARGIN = 40; // rows of data loaded beyond the render band, each side
-const EDGE_PX = 240; // grow columns once the scroll comes within this of the right edge
+const COL_LOAD_MARGIN = 8; // columns of data loaded beyond the render band, each side
 const ROWNUM_W = 44; // width of the row-number gutter (px)
 const MIN_COL_W = 24; // smallest a column can be dragged to (px)
 const MIN_ROW_H = 16; // smallest a row can be dragged to (px)
@@ -481,20 +483,20 @@ function Sheet({
         : null,
     );
   }, [initialFileHandle, workbook.format]);
-  // The loaded column count (A-origin; grows rightward). Rows load as a viewport
-  // band instead (see `loadBand`), so row DATA is O(viewport), not O(sheet).
-  const [dims, setDims] = useState({ rows: INIT_ROWS, cols: INIT_COLS });
-  // The row band the grid data is currently loaded for ([top, bottom], inclusive,
-  // absolute 0-based). It tracks the viewport (see the band effect below), so a
-  // deep scroll reads only the rows in view, not A1 outward.
+  // The row/column bands the grid data is currently loaded for (inclusive,
+  // absolute 0-based). Both track the viewport (see the band effects below), so a
+  // deep scroll reads only the rows AND columns in view — 2-D O(viewport).
   const [loadBand, setLoadBand] = useState({ top: 0, bottom: INIT_ROWS - 1 });
+  const [colBand, setColBand] = useState({ left: 0, right: INIT_COLS - 1 });
   // The sheet's scroll geometry (used extent + sparse line sizes, `workbook.sizes`),
   // the source of truth for the virtual row extent and row offsets.
   const [sizes, setSizes] = useState<SizesData | null>(null);
   // The scroll container's current scrollTop + measured height, which drive the
   // visible row band.
   const [scrollTop, setScrollTop] = useState(0);
+  const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportH, setViewportH] = useState(600);
+  const [viewportW, setViewportW] = useState(800);
   // The client-side WASM engine (ADR 0003): applies cell edits locally for instant
   // feedback, with the server still persisting. `localStale` means a server-driven
   // op changed the workbook since the engine was seeded, so the next local edit
@@ -513,10 +515,12 @@ function Sheet({
   const [headerMenu, setHeaderMenu] = useState<HeaderMenu | null>(null);
 
   const selRef = `${colLabel(sel.c)}${sel.r + 1}`;
-  // The grid data is loaded for the row band [loadBand.top, loadBand.bottom] over
-  // columns A..dims.cols, so an absolute row `r` is at index `r - gridTop` in it.
+  // The grid data is loaded for the 2-D band rows [loadBand.top..bottom] ×
+  // columns [colBand.left..right], so an absolute cell (r, c) is at index
+  // (r - gridTop, c - gridLeft) in it.
   const gridTop = loadBand.top;
-  const range = `A${loadBand.top + 1}:${colLabel(dims.cols - 1)}${loadBand.bottom + 1}`;
+  const gridLeft = colBand.left;
+  const range = `${colLabel(colBand.left)}${loadBand.top + 1}:${colLabel(colBand.right)}${loadBand.bottom + 1}`;
   // The selection rectangle (bounding box of anchor + active cell).
   const r0 = Math.min(anchor.r, sel.r);
   const r1 = Math.max(anchor.r, sel.r);
@@ -568,17 +572,51 @@ function Sheet({
   // The rows to actually mount: the viewport band plus an overscan margin.
   const renderStart = Math.max(0, rowAtOffset(scrollTop) - OVERSCAN_ROWS);
   const renderEnd = Math.min(rowCount - 1, rowAtOffset(scrollTop + viewportH) + OVERSCAN_ROWS);
-  // A column's width (px): a live resize drag wins, else the loaded size/default.
-  // Columns aren't virtualized, so the loaded window's widths cover them.
-  const colW = (c: number): number =>
-    resize?.kind === "col" && resize.index === c ? resize.size : grid?.colWidths?.[c] ?? grid?.defaultColWidth ?? 64;
 
-  // Grid data is loaded for the band starting at `gridTop`, so absolute row `r`
-  // reads from index `r - gridTop`. A row outside the loaded band reads as
-  // undefined (briefly, while a scroll's band re-read lands).
-  const inputAt = (r: number, c: number): CellValue | undefined => grid?.inputs?.[r - gridTop]?.[c];
-  const valueAt = (r: number, c: number): CellValue | undefined => grid?.values?.[r - gridTop]?.[c];
-  const styleAt = (r: number, c: number): CellGridStyle | null | undefined => grid?.styles?.[r - gridTop]?.[c];
+  // ---- Virtual column model (ADR 0004), mirroring the row model ----
+  const dCW = sizes?.defaultColWidth || 64;
+  const colOverrides = sizes?.colWidths ?? {};
+  const colCount = Math.min(MAX_COLS, Math.max((sizes?.cols ?? 0) + GROW_COLS, MIN_VIRTUAL_COLS));
+  const sortedColOv = useMemo(
+    () =>
+      Object.entries(colOverrides)
+        .map(([k, v]) => [Number(k), v] as [number, number])
+        .sort((a, b) => a[0] - b[0]),
+    [colOverrides],
+  );
+  // A column's width (px): a live resize drag wins, else the sheet's size.
+  const colW = (c: number): number =>
+    resize?.kind === "col" && resize.index === c ? resize.size : colOverrides[c] ?? dCW;
+  // Pixel offset of column c's left edge (within the grid, after the row gutter).
+  const colLeft = (c: number): number => {
+    let extra = 0;
+    for (const [idx, w] of sortedColOv) {
+      if (idx < c) extra += w - dCW;
+      else break;
+    }
+    return c * dCW + extra;
+  };
+  const totalWidth = colLeft(colCount);
+  const colAtOffset = (x: number): number => {
+    let lo = 0;
+    let hi = colCount - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (colLeft(mid + 1) <= x) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  // Columns to mount: the viewport band (scrollLeft is past the row gutter) + overscan.
+  const cRenderStart = Math.max(0, colAtOffset(Math.max(0, scrollLeft - ROWNUM_W)) - OVERSCAN_COLS);
+  const cRenderEnd = Math.min(colCount - 1, colAtOffset(Math.max(0, scrollLeft - ROWNUM_W) + viewportW) + OVERSCAN_COLS);
+
+  // Grid data is loaded for the 2-D band at (gridTop, gridLeft), so absolute cell
+  // (r, c) reads from (r - gridTop, c - gridLeft). A cell outside the band reads
+  // as undefined (briefly, while a scroll's band re-read lands).
+  const inputAt = (r: number, c: number): CellValue | undefined => grid?.inputs?.[r - gridTop]?.[c - gridLeft];
+  const valueAt = (r: number, c: number): CellValue | undefined => grid?.values?.[r - gridTop]?.[c - gridLeft];
+  const styleAt = (r: number, c: number): CellGridStyle | null | undefined => grid?.styles?.[r - gridTop]?.[c - gridLeft];
 
   const load = useCallback(async () => {
     try {
@@ -705,6 +743,16 @@ function Sheet({
     }
   }, [renderStart, renderEnd, rowCount, loadBand.top, loadBand.bottom]);
 
+  // The same, for columns: keep the loaded column band covering the rendered
+  // columns (+margin), so a wide sheet reads only the columns in view.
+  useEffect(() => {
+    if (cRenderStart < colBand.left || cRenderEnd > colBand.right) {
+      const left = Math.max(0, cRenderStart - COL_LOAD_MARGIN);
+      const right = Math.min(colCount - 1, cRenderEnd + COL_LOAD_MARGIN);
+      if (left !== colBand.left || right !== colBand.right) setColBand({ left, right });
+    }
+  }, [cRenderStart, cRenderEnd, colCount, colBand.left, colBand.right]);
+
   // Track the scroll container's height so the visible band is right.
   useEffect(() => {
     const el = gridRef.current;
@@ -759,14 +807,10 @@ function Sheet({
   // if it steps past the edge. `extend` keeps the anchor (Shift+arrow range growth).
   function moveSelection(fromR: number, fromC: number, dr: number, dc: number, extend = false) {
     const nr = Math.min(rowCount - 1, Math.max(0, fromR + dr));
-    const nc = Math.min(MAX_COLS - 1, Math.max(0, fromC + dc));
+    const nc = Math.min(colCount - 1, Math.max(0, fromC + dc));
     if (nr === fromR && nc === fromC) return;
-    // Columns grow their loaded window here; the loaded ROW window grows via the
-    // render-band effect, and the selection-scroll effect brings `nr` into view.
-    setDims((d) => ({
-      ...d,
-      cols: nc >= d.cols ? Math.min(MAX_COLS, d.cols + GROW_COLS) : d.cols,
-    }));
+    // Both loaded bands follow the render bands via their effects; the
+    // selection-scroll effect brings the new active cell into view.
     select(nr, nc, extend);
   }
 
@@ -783,7 +827,7 @@ function Sheet({
   }
   function selectRow(r: number) {
     setSel({ r, c: 0 });
-    setAnchor({ r, c: dims.cols - 1 });
+    setAnchor({ r, c: colCount - 1 });
     loadCell(`A${r + 1}`);
     gridRef.current?.focus();
   }
@@ -1127,12 +1171,9 @@ function Sheet({
       values = Array.from({ length: h }, () => Array.from({ length: w }, () => val));
     }
     const origin = `${colLabel(oc)}${or + 1}`;
-    const er = Math.min(MAX_ROWS - 1, or + h - 1);
-    const ec = Math.min(MAX_COLS - 1, oc + w - 1);
-    setDims((d) => ({
-      rows: Math.min(MAX_ROWS, Math.max(d.rows, er + 1)),
-      cols: Math.min(MAX_COLS, Math.max(d.cols, ec + 1)),
-    }));
+    const er = Math.min(rowCount - 1, or + h - 1);
+    const ec = Math.min(colCount - 1, oc + w - 1);
+    // The loaded bands follow the selection via their band effects.
     setAnchor({ r: or, c: oc });
     setSel({ r: er, c: ec });
     setBusy(true);
@@ -1229,14 +1270,12 @@ function Sheet({
   // Grow the loaded window as the scroll nears the far edge (infinite-scroll).
   function onGridScroll(e: React.UIEvent<HTMLDivElement>) {
     const el = e.currentTarget;
-    // Drive the virtual row band off the scroll position; the loaded data window
-    // follows via the band effect.
+    // Drive both virtual bands off the scroll position; the loaded data bands
+    // follow via the band effects.
     setScrollTop(el.scrollTop);
+    setScrollLeft(el.scrollLeft);
     setViewportH(el.clientHeight);
-    // Columns aren't virtualized yet, so grow their loaded window near the edge.
-    if (el.scrollLeft + el.clientWidth > el.scrollWidth - EDGE_PX) {
-      setDims((d) => (d.cols < MAX_COLS ? { ...d, cols: Math.min(MAX_COLS, d.cols + GROW_COLS) } : d));
-    }
+    setViewportW(el.clientWidth);
   }
 
   // Run a ribbon command against the selected cell (via its `range` param), plus
@@ -1418,7 +1457,14 @@ function Sheet({
   // above/below are represented by spacer <tr>s so the scrollbar spans the full
   // extent while the DOM holds only the viewport.
   const visibleRows = Array.from({ length: renderEnd - renderStart + 1 }, (_, i) => renderStart + i);
-  const cols = Array.from({ length: dims.cols });
+  // The columns actually rendered: the virtual band [cRenderStart, cRenderEnd],
+  // with left/right spacer cells (sized to the off-screen columns) so the
+  // horizontal scrollbar spans the full extent while the DOM holds only the
+  // viewport. The row spacers span all of these: gutter + left + visible + right.
+  const visibleCols = Array.from({ length: cRenderEnd - cRenderStart + 1 }, (_, i) => cRenderStart + i);
+  const leftColSpacer = colLeft(cRenderStart);
+  const rightColSpacer = Math.max(0, totalWidth - colLeft(cRenderEnd + 1));
+  const rowSpacerSpan = visibleCols.length + 3;
   const topSpacer = rowTop(renderStart);
   const bottomSpacer = Math.max(0, totalHeight - rowTop(renderEnd + 1));
 
@@ -1525,17 +1571,23 @@ function Sheet({
         />
       </div>
       <div className="gridscroll" ref={gridRef} tabIndex={0} onKeyDown={onGridKeyDown} onPaste={onGridPaste} onScroll={onGridScroll}>
-        <table className={`sheet${resize ? ` resizing-${resize.kind}` : ""}`}>
+        <table
+          className={`sheet${resize ? ` resizing-${resize.kind}` : ""}`}
+          style={{ width: ROWNUM_W + totalWidth }}
+        >
           <colgroup>
             <col style={{ width: ROWNUM_W }} />
-            {cols.map((_, c) => (
+            <col style={{ width: leftColSpacer }} />
+            {visibleCols.map((c) => (
               <col key={c} style={{ width: colW(c) }} />
             ))}
+            <col style={{ width: rightColSpacer }} />
           </colgroup>
           <thead>
             <tr>
               <th className="corner" />
-              {cols.map((_, c) => (
+              <th aria-hidden="true" className="hspacer" style={{ padding: 0, border: 0 }} />
+              {visibleCols.map((c) => (
                 <th
                   key={c}
                   className={`colhdr${c >= c0 && c <= c1 ? " selhdr" : ""}`}
@@ -1553,12 +1605,13 @@ function Sheet({
                   />
                 </th>
               ))}
+              <th aria-hidden="true" className="hspacer" style={{ padding: 0, border: 0 }} />
             </tr>
           </thead>
           <tbody>
             {topSpacer > 0 && (
               <tr aria-hidden="true" className="vspacer">
-                <td colSpan={cols.length + 1} style={{ height: topSpacer, padding: 0, border: 0 }} />
+                <td colSpan={rowSpacerSpan} style={{ height: topSpacer, padding: 0, border: 0 }} />
               </tr>
             )}
             {visibleRows.map((r) => (
@@ -1577,7 +1630,8 @@ function Sheet({
                     onClick={(e) => e.stopPropagation()}
                   />
                 </th>
-                {cols.map((_, c) => {
+                <td aria-hidden="true" className="hspacer" style={{ padding: 0, border: 0 }} />
+                {visibleCols.map((c) => {
                   const isEditing = editing?.r === r && editing?.c === c;
                   const isSel = sel.r === r && sel.c === c;
                   const inRange = multi && !isSel && r >= r0 && r <= r1 && c >= c0 && c <= c1;
@@ -1627,11 +1681,12 @@ function Sheet({
                     </td>
                   );
                 })}
+                <td aria-hidden="true" className="hspacer" style={{ padding: 0, border: 0 }} />
               </tr>
             ))}
             {bottomSpacer > 0 && (
               <tr aria-hidden="true" className="vspacer">
-                <td colSpan={cols.length + 1} style={{ height: bottomSpacer, padding: 0, border: 0 }} />
+                <td colSpan={rowSpacerSpan} style={{ height: bottomSpacer, padding: 0, border: 0 }} />
               </tr>
             )}
           </tbody>
