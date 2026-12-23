@@ -15,11 +15,12 @@
 use std::collections::HashMap;
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::Request;
+use axum::http::StatusCode;
 use axum::http::header::AUTHORIZATION;
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Redirect, Response};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
 use tower_sessions::Session;
@@ -162,6 +163,31 @@ async fn establish(
     tx.commit().await?;
 
     crate::auth::set_session(session, CurrentUser { user_id, tenant_id: org_id }).await
+}
+
+/// `GET /enter?token=…` — a browser entry point for the Phase-0 portal/iframe flow:
+/// validate an id0 token, establish the session, and redirect into the app. A
+/// production gateway injects the token as a header instead of a URL parameter (a
+/// token in a query is visible in logs), and full OIDC replaces this with the
+/// authorization-code redirect — so this endpoint only does anything when id0 is
+/// configured, and is the one browser-facing concession of the flagged client.
+#[derive(Deserialize)]
+pub struct EnterQuery {
+    token: String,
+}
+
+pub async fn enter(
+    State(state): State<AppState>,
+    session: Session,
+    Query(q): Query<EnterQuery>,
+) -> Response {
+    if let Some(verifier) = &state.id0
+        && let Ok(claims) = verifier.verify(&q.token)
+        && establish(&state, &session, &claims).await.is_ok()
+    {
+        return Redirect::to("/app/").into_response();
+    }
+    (StatusCode::UNAUTHORIZED, "id0 token rejected").into_response()
 }
 
 #[cfg(test)]
