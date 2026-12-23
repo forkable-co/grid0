@@ -150,6 +150,7 @@ pub fn router(
         .route("/v1/auth/login", post(crate::auth::login))
         .route("/v1/auth/logout", post(crate::auth::logout))
         .route("/v1/auth/me", get(crate::auth::me))
+        .route("/enter", get(crate::id0::enter))
         .route("/v1/convert", post(convert::convert))
         .route("/v1/openapi.json", get(crate::openapi::openapi_json))
         .route("/v1/commands", get(commands::list_commands))
