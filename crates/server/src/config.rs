@@ -23,6 +23,22 @@ pub struct Config {
     /// default) means single-node; set means the operator has configured affinity.
     /// It changes no routing — it only makes the startup log honest.
     pub multinode: bool,
+    /// When set, grid0 also accepts an id0-issued session token (ADR: 0-contrib
+    /// `docs/platform-identity-and-shell.md`). Unset (the default) → grid0 runs its
+    /// own password login exactly as before; this is purely additive.
+    pub id0: Option<Id0Config>,
+}
+
+/// Settings for accepting id0 identity tokens. Enabled by providing id0's JWKS
+/// (the public keys that validate its tokens). Phase 0: the JWKS is configured
+/// statically; a later slice can fetch and rotate it from id0's JWKS URL.
+pub struct Id0Config {
+    /// id0's JWKS document (JSON) — the public keys grid0 validates tokens with.
+    pub jwks_json: String,
+    /// The `iss` claim grid0 requires.
+    pub issuer: String,
+    /// The `aud` claim grid0 requires.
+    pub audience: String,
 }
 
 impl Config {
@@ -42,6 +58,11 @@ impl Config {
             multinode: std::env::var("GRID0_MULTINODE")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
+            id0: std::env::var("ID0_JWKS_JSON").ok().map(|jwks_json| Id0Config {
+                jwks_json,
+                issuer: std::env::var("ID0_ISSUER").unwrap_or_else(|_| "id0".to_string()),
+                audience: std::env::var("ID0_AUDIENCE").unwrap_or_else(|_| "0-suite".to_string()),
+            }),
         })
     }
 }
