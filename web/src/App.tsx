@@ -36,6 +36,10 @@ const COL_LOAD_MARGIN = 8; // columns of data loaded beyond the render band, eac
 const ROWNUM_W = 44; // width of the row-number gutter (px)
 const MIN_COL_W = 24; // smallest a column can be dragged to (px)
 const MIN_ROW_H = 16; // smallest a row can be dragged to (px)
+// Quiet period after the last live patch before the client engine is re-seeded
+// from the server, so a burst of peer edits collapses to one full re-pull (ADR
+// 0005 Phase 2). Display already updates per-patch off the warm server session.
+const RESEED_DEBOUNCE_MS = 600;
 
 // A live column/row resize drag.
 interface Resize {
@@ -728,60 +732,6 @@ function Sheet({
     };
   }, [workbook.id]);
 
-  // ---- Live multi-writer reconciliation (ADR 0005 Phase 2) ----
-  // A peer's write (or an undo/redo) moves the workbook; the server publishes the
-  // new version on the SSE stream and we re-pull its state here, keeping the
-  // user's current sheet, selection and any in-progress edit. `expected_version`
-  // is a hint now, so we simply re-base and re-read. Re-seeding the local WASM
-  // engine is the honest-but-heavy first cut (a full byte re-pull); lazy viewport
-  // hydration is Phase 3. Overlapping patches coalesce to the latest version.
-  const reconciling = useRef(false);
-  const pendingV = useRef(0);
-  const reconcileRef = useRef<(v: number, force: boolean) => void>(() => {});
-  reconcileRef.current = (v, force) => {
-    if (!force && v <= versionRef.current) return; // our own echo, or stale
-    pendingV.current = Math.max(pendingV.current, v);
-    if (reconciling.current) return; // a reconcile is running; it will pick up pendingV
-    reconciling.current = true;
-    void (async () => {
-      try {
-        let done = -1;
-        while (pendingV.current > done) {
-          done = pendingV.current;
-          applyVersion(done);
-          localStale.current = true; // the local engine no longer matches the server
-          await seedLocal(); // re-pull bytes so local reads reflect the peer's edit
-          await loadCatalog();
-          await loadSheets(); // a peer may have added / removed / renamed a sheet
-          await load(); // the viewport
-          await loadCell(selRef); // the ribbon's active-cell state
-        }
-      } finally {
-        reconciling.current = false;
-      }
-    })();
-  };
-
-  // Subscribe to the workbook's live patch stream for its whole lifetime. Keyed
-  // only on the workbook id so the connection isn't torn down as unrelated state
-  // changes; the handler reads the latest reconcile via the ref.
-  useEffect(() => {
-    const id = workbook.id;
-    const stop = api.watchVersions(
-      id,
-      (v) => reconcileRef.current(v, false),
-      () => {
-        // Fell behind the buffer: ask the server for the current version and
-        // re-read from scratch regardless of what we last saw.
-        api
-          .openSession(id)
-          .then((s) => reconcileRef.current(s.version, true))
-          .catch(() => {});
-      },
-    );
-    return stop;
-  }, [workbook.id]);
-
   // The sheet's scroll geometry: from the local engine when live, else the server.
   // Reloaded on a version bump, so a resize or a row-extending edit updates the
   // virtual extent and offsets.
@@ -803,6 +753,81 @@ function Sheet({
   useEffect(() => {
     loadSizes();
   }, [loadSizes, version]);
+
+  // ---- Live multi-writer reconciliation (ADR 0005 Phase 2) ----
+  // A peer's write (or an undo/redo) moves the workbook; the server publishes the
+  // new version on the SSE stream and we re-pull its state here, keeping the
+  // user's current sheet, selection and any in-progress edit. `expected_version`
+  // is a hint now, so we simply re-base and re-read.
+  //
+  // The per-patch work stays O(viewport): we re-read the viewport/catalog/sheets
+  // off the warm server session and mark the local WASM engine stale, but do NOT
+  // re-pull the whole document on every patch. The full re-seed (needed to keep
+  // instant local editing working, since the engine's change signal is
+  // whole-workbook, not a cell region) is debounced, so a burst of peer edits
+  // collapses to a single re-seed once it settles rather than one per patch.
+  // (Lazy viewport hydration — dropping the full re-seed entirely — is Phase 3.)
+  const reconciling = useRef(false);
+  const pendingV = useRef(0);
+  const reseedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const scheduleReseed = useCallback(() => {
+    if (reseedTimer.current !== undefined) clearTimeout(reseedTimer.current);
+    reseedTimer.current = setTimeout(() => {
+      reseedTimer.current = undefined;
+      void (async () => {
+        await seedLocal(); // re-sync the client engine so local editing is instant again
+        await loadSizes(); // now prefers the fresh local engine
+      })();
+    }, RESEED_DEBOUNCE_MS);
+  }, [seedLocal, loadSizes]);
+  const reconcileRef = useRef<(v: number, force: boolean) => void>(() => {});
+  reconcileRef.current = (v, force) => {
+    if (!force && v <= versionRef.current) return; // our own echo, or stale
+    pendingV.current = Math.max(pendingV.current, v);
+    if (reconciling.current) return; // a reconcile is running; it will pick up pendingV
+    reconciling.current = true;
+    void (async () => {
+      try {
+        let done = -1;
+        while (pendingV.current > done) {
+          done = pendingV.current;
+          applyVersion(done);
+          localStale.current = true; // local engine no longer matches; re-seeded (debounced) below
+          await loadCatalog();
+          await loadSheets(); // a peer may have added / removed / renamed a sheet
+          await load(); // the viewport (O(viewport), off the warm server session)
+          await loadCell(selRef); // the ribbon's active-cell state
+        }
+      } finally {
+        reconciling.current = false;
+        scheduleReseed(); // one coalesced full re-seed once the patch burst settles
+      }
+    })();
+  };
+
+  // Subscribe to the workbook's live patch stream for its whole lifetime. Keyed
+  // only on the workbook id so the connection isn't torn down as unrelated state
+  // changes; the handler reads the latest reconcile via the ref.
+  useEffect(() => {
+    const id = workbook.id;
+    const stop = api.watchVersions(
+      id,
+      (v) => reconcileRef.current(v, false),
+      () => {
+        // Fell behind the buffer: ask the server for the current version and
+        // re-read from scratch regardless of what we last saw.
+        api
+          .openSession(id)
+          .then((s) => reconcileRef.current(s.version, true))
+          .catch(() => {});
+      },
+    );
+    return () => {
+      stop();
+      // Don't let a debounced re-seed fire against a workbook we've left.
+      if (reseedTimer.current !== undefined) clearTimeout(reseedTimer.current);
+    };
+  }, [workbook.id]);
 
   // Keep the loaded data band covering the rendered rows (+margin), re-reading
   // only when the viewport moves outside it — so row data stays O(viewport) and a
