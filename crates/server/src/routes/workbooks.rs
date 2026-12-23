@@ -351,9 +351,11 @@ async fn history_op(
             // (ADR 0005) is now stale: drop it, and the next session/open reloads
             // from the restored workbook.
             st.live.remove((user.tenant_id, id));
-            // Tell live watchers the version moved so they re-read (Phase 2).
+            // Tell live watchers the version moved so they re-read (Phase 2). An
+            // undo/redo replaces the whole workbook, so no precise region — `None`
+            // has every watcher re-read its viewport, as before.
             st.channels
-                .broadcast((user.tenant_id, id), crate::live::Patch { version });
+                .broadcast((user.tenant_id, id), crate::live::Patch { version, region: None });
             Ok(Json(HistoryResult {
                 version,
                 changed: true,

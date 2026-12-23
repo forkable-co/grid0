@@ -16,12 +16,14 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
-use gridcraft_engine::model::Workbook;
+use gridcraft_engine::core::CellRef;
+use gridcraft_engine::model::{CellStore, Sheet, Workbook};
 use gridcraft_engine::{DocState, Session, Trust, UiRequest};
 use serde_json::{Value, json};
 use zero_command::{Command, CommandError, CommandMeta, Registry, Risk};
 
 use crate::format;
+use crate::live::{ChangedRegion, SheetRegion};
 
 /// What a workbook command runs against: a headless engine session holding one
 /// workbook, for one request.
@@ -66,17 +68,6 @@ impl WorkbookCtx {
             .map_err(|_| CommandError::Failed("session lock poisoned".into()))
     }
 
-    /// Identity of the active workbook's `Arc<Workbook>`, as a pointer value. The
-    /// engine is copy-on-write: a command that mutates the workbook swaps in a new
-    /// `Arc`, so a change of this value is the authoritative "the workbook changed"
-    /// signal (the same test the engine uses internally).
-    fn wb_ptr(session: &Session) -> usize {
-        session
-            .active()
-            .map(|d| Arc::as_ptr(&d.wb) as usize)
-            .unwrap_or(0)
-    }
-
     /// Run one engine command and report an **honest** outcome: whether the engine
     /// accepted it (`ok`), whether the workbook actually changed (`changed`), and
     /// any UI the desktop app would have shown (`ui`, dropped here as we are
@@ -91,7 +82,10 @@ impl WorkbookCtx {
     /// `file.*`/`ui.*`/`app.*` command) is still a hard [`CommandError`].
     pub fn run_engine(&self, command: &str, params: Value) -> Result<EngineOutcome, CommandError> {
         let mut session = self.lock()?;
-        let before = Self::wb_ptr(&session);
+        // Keep the pre-command workbook `Arc` so a cell-level change region can be
+        // diffed out of it afterwards. The engine is copy-on-write, so this is a
+        // cheap `Arc` clone that pins the old state while the command builds the new.
+        let before_wb = session.active().map(|d| d.wb.clone());
         let r = session.execute(command, params);
         let ui: Vec<String> = session
             .take_ui_requests()
@@ -104,7 +98,7 @@ impl WorkbookCtx {
                 UiRequest::OpenUrl(_) => "openUrl".into(),
             })
             .collect();
-        let after = Self::wb_ptr(&session);
+        let after_wb = session.active().map(|d| d.wb.clone());
         // The guard `Session::execute_headless` applies: a command that succeeded
         // only by queuing a file open/save dialog (no path/bytes supplied) did
         // nothing here — surface it as bad params, not a silent success.
@@ -113,12 +107,22 @@ impl WorkbookCtx {
                 "`{command}` needs an explicit path/bytes here (it would otherwise open a file dialog)"
             )));
         }
-        let changed = after != 0 && before != after;
+        // Copy-on-write: a mutating command swaps in a new workbook `Arc`, so a
+        // changed pointer is the authoritative "the workbook changed" signal (the
+        // same test the engine uses internally).
+        let changed = matches!((&before_wb, &after_wb), (Some(b), Some(a)) if !Arc::ptr_eq(b, a));
+        // The precise changed region, for watchers to re-read only affected cells;
+        // `None` whenever it can't be pinned to cells (structural / non-cell edit).
+        let region = match (changed, &before_wb, &after_wb) {
+            (true, Some(b), Some(a)) => workbook_diff(b, a),
+            _ => None,
+        };
         Ok(match r {
             Ok(result) => EngineOutcome {
                 result,
                 ok: true,
                 changed,
+                region,
                 ui,
                 message: None,
             },
@@ -126,6 +130,7 @@ impl WorkbookCtx {
                 result: Value::Null,
                 ok: false,
                 changed: false,
+                region: None,
                 ui,
                 message: Some(e.to_string()),
             },
@@ -163,6 +168,10 @@ pub struct EngineOutcome {
     pub ok: bool,
     /// The workbook actually changed (so it is worth persisting + a new version).
     pub changed: bool,
+    /// The cells this write changed, when they can be pinned precisely (a plain
+    /// cell edit); `None` for a structural or non-cell change (watchers re-read
+    /// their whole viewport then). Rides the broadcast so watchers re-read narrowly.
+    pub region: Option<ChangedRegion>,
     /// UI the desktop app would have shown (e.g. `dialog:formatCells`), dropped
     /// here. A non-empty `ui` with `changed == false` means "needs the full app".
     pub ui: Vec<String>,
@@ -177,11 +186,77 @@ impl EngineOutcome {
             "command": command,
             "ok": self.ok,
             "changed": self.changed,
+            "region": self.region,
             "ui": self.ui,
             "result": self.result,
             "message": self.message,
         })
     }
+}
+
+/// The region a write changed: per-sheet bounding ranges of the changed cells, for
+/// watchers to re-read only those cells instead of their whole viewport. Returns
+/// `None` — meaning "re-read the viewport" — whenever the change can't be pinned to
+/// cell rectangles: a sheet was added, removed or reordered, or a changed sheet
+/// differs in non-cell state (merges, column widths, comments, charts, …). The
+/// `None` fallback is deliberate: a watcher is never told a cell is unchanged when
+/// its rendering actually moved.
+fn workbook_diff(before: &Workbook, after: &Workbook) -> Option<ChangedRegion> {
+    if before.sheets.len() != after.sheets.len() {
+        return None; // a sheet was added or removed
+    }
+    let mut sheets = Vec::new();
+    for (i, (b, a)) in before.sheets.iter().zip(after.sheets.iter()).enumerate() {
+        if Arc::ptr_eq(b, a) {
+            continue; // same `Arc` — this sheet is untouched
+        }
+        if b.uid.get() != a.uid.get() {
+            return None; // sheets reordered/replaced — indices no longer line up
+        }
+        if !only_cells_differ(b, a) {
+            return None; // non-cell state changed — re-read the viewport to be safe
+        }
+        if let Some(range) = bounding_a1(&a.cells.diff(&b.cells)) {
+            sheets.push(SheetRegion { sheet: i, range });
+        }
+    }
+    // Changed overall, but nothing landed as a cell rectangle (e.g. only `Arc`
+    // identity moved): fall back to a viewport re-read rather than claim "nothing".
+    (!sheets.is_empty()).then_some(ChangedRegion { sheets })
+}
+
+/// True when two versions of a sheet differ *only* in their cells, so the cell diff
+/// is a complete account of what changed. Compares every other field by clearing
+/// the cells on clones of both: cheap, since the non-cell state is small and the
+/// cell bands are `Arc`s the clone shares (and then drops). Any new `Sheet` field
+/// is covered automatically — the derived `PartialEq` compares it.
+fn only_cells_differ(before: &Sheet, after: &Sheet) -> bool {
+    let mut b = before.clone();
+    let mut a = after.clone();
+    b.cells = CellStore::new();
+    a.cells = CellStore::new();
+    a == b
+}
+
+/// The A1 bounding range covering every changed cell (`"B5:C9"`, or `"A1"` for a
+/// single cell); `None` for an empty set. A bounding box can over-cover a scattered
+/// edit, which is safe — the watcher re-reads that rectangle.
+fn bounding_a1(cells: &[CellRef]) -> Option<String> {
+    let first = cells.first()?;
+    let (mut min_r, mut max_r) = (first.row, first.row);
+    let (mut min_c, mut max_c) = (first.col, first.col);
+    for c in &cells[1..] {
+        min_r = min_r.min(c.row);
+        max_r = max_r.max(c.row);
+        min_c = min_c.min(c.col);
+        max_c = max_c.max(c.col);
+    }
+    let top_left = CellRef::new(min_r, min_c).a1();
+    Some(if min_r == max_r && min_c == max_c {
+        top_left
+    } else {
+        format!("{top_left}:{}", CellRef::new(max_r, max_c).a1())
+    })
 }
 
 /// Build the workbook-command registry.
@@ -620,6 +695,37 @@ mod tests {
             json!(true),
             "A1 is bold after home.bold {{range:A1}}: {info}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_cell_edit_reports_its_changed_region() {
+        // A plain cell edit pins a precise region — the bounding A1 range of the
+        // changed cells — so a live watcher re-reads only that rectangle instead of
+        // its whole viewport (ADR 0005 Phase 2 region-in-patch).
+        let ctx = WorkbookCtx::new_blank("xlsx");
+        let out = exec(&ctx, "cell.set", json!({ "sheet": 0, "cell": "B5", "input": "hi" })).await;
+        assert_eq!(out["changed"], json!(true), "the edit changed the workbook: {out}");
+        assert_eq!(
+            out["region"]["sheets"][0]["sheet"],
+            json!(0),
+            "region names the edited sheet (index 0): {out}"
+        );
+        assert_eq!(
+            out["region"]["sheets"][0]["range"],
+            json!("B5"),
+            "region is the single edited cell: {out}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_structural_change_reports_no_region() {
+        // Adding a sheet shifts sheet indices, so no precise region is emitted:
+        // `region` is null and a watcher re-reads its viewport, never misled into
+        // thinking a cell is unchanged when the structure moved under it.
+        let ctx = WorkbookCtx::new_blank("xlsx");
+        let out = exec(&ctx, "home.insertSheet", json!({})).await;
+        assert_eq!(out["changed"], json!(true), "inserting a sheet changed the workbook: {out}");
+        assert_eq!(out["region"], json!(null), "a structural change pins no region: {out}");
     }
 
     /// Run an engine command through the bridge and return its honest outcome JSON.

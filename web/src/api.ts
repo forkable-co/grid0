@@ -194,11 +194,29 @@ export const api = {
   // the client re-reads its viewport; `onResync` fires when this watcher fell
   // behind the channel buffer and should re-read from scratch. Returns a disposer
   // that closes the stream. Same-origin, so the session cookie rides along.
-  watchVersions: (id: string, onVersion: (v: number) => void, onResync: () => void): (() => void) => {
+  watchVersions: (
+    id: string,
+    onVersion: (v: number, region: ChangedRegion | null) => void,
+    onResync: () => void,
+  ): (() => void) => {
     const es = new EventSource(`/v1/workbooks/${id}/session/events`, { withCredentials: true });
     es.addEventListener("version", (e) => {
-      const v = Number((e as MessageEvent).data);
-      if (Number.isFinite(v)) onVersion(v);
+      // Each `version` event is `{version, region}` JSON (region `null` = re-read
+      // the viewport). A bare number is tolerated for forward/backward safety.
+      const raw = (e as MessageEvent).data as string;
+      let version = NaN;
+      let region: ChangedRegion | null = null;
+      try {
+        const p = JSON.parse(raw);
+        if (typeof p === "number") version = p;
+        else {
+          version = Number(p.version);
+          region = (p.region ?? null) as ChangedRegion | null;
+        }
+      } catch {
+        version = Number(raw);
+      }
+      if (Number.isFinite(version)) onVersion(version, region);
     });
     es.addEventListener("resync", () => onResync());
     return () => es.close();
@@ -318,6 +336,12 @@ export interface CellGridStyle {
   h?: string;
   wrap?: boolean;
 }
+
+// The cells a live write changed (ADR 0005 Phase 2 region-in-patch), carried on a
+// `version` SSE event: each entry is a sheet index and an A1 bounding range of the
+// changed cells, so a watcher re-reads only that rectangle. A `null` region (not
+// this type) means "re-read the viewport" — a structural or non-cell change.
+export type ChangedRegion = { sheets: { sheet: number; range: string }[] };
 
 export interface GridData {
   range: string;

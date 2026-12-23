@@ -200,6 +200,11 @@ pub async fn run(
         .get("changed")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
+    // The precise changed region (a plain cell edit); absent/`None` for a
+    // structural or non-cell change, where a watcher re-reads its whole viewport.
+    let region: Option<crate::live::ChangedRegion> = result
+        .get("region")
+        .and_then(|r| serde_json::from_value(r.clone()).ok());
 
     if writes && changed {
         let out = handle
@@ -225,7 +230,7 @@ pub async fn run(
                 // no-op. The caller learns `v` from this response, so its own
                 // echoed patch is a cheap version-equal no-op on the client.
                 st.channels
-                    .broadcast((user.tenant_id, id), Patch { version: v });
+                    .broadcast((user.tenant_id, id), Patch { version: v, region });
                 return Ok(Json(CommandResult {
                     version: v,
                     result,
@@ -283,9 +288,12 @@ pub async fn events(
     let rx = st.channels.subscribe((user.tenant_id, id));
     let stream = BroadcastStream::new(rx).map(|item| {
         Ok(match item {
-            Ok(patch) => Event::default()
-                .event("version")
-                .data(patch.version.to_string()),
+            // `{version, region}` JSON: a watcher re-reads only `region`'s cells
+            // within its viewport, or (region `null`) its whole viewport.
+            Ok(patch) => Event::default().event("version").data(
+                serde_json::to_string(&json!({ "version": patch.version, "region": patch.region }))
+                    .unwrap_or_else(|_| patch.version.to_string()),
+            ),
             // The watcher lagged past the buffer: tell it to re-read from scratch.
             Err(_lagged) => Event::default().event("resync").data(""),
         })
