@@ -49,6 +49,10 @@ pub struct AppState {
     /// `…/session/events` SSE stream) re-reads its viewport. Keyed and
     /// tenant-scoped exactly like `live`.
     pub channels: crate::live::LiveChannels,
+    /// When set, grid0 also accepts id0-issued bearer tokens (validated against
+    /// id0's JWKS). `None` → password login only. The `bearer_auth` middleware
+    /// reads this; everything else is unchanged.
+    pub id0: Option<std::sync::Arc<crate::id0::Verifier>>,
 }
 
 /// How long a warm editing session may sit idle before the sweeper evicts it
@@ -94,6 +98,7 @@ pub fn router(
     store: std::sync::Arc<dyn crate::store::WorkbookStore>,
     sessions: SessionManagerLayer<PostgresStore>,
     web_dist: &str,
+    id0: Option<std::sync::Arc<crate::id0::Verifier>>,
 ) -> Router {
     let live = crate::live::LiveStore::new();
     // One best-effort idle-session sweeper per process, so warm sessions don't
@@ -113,6 +118,7 @@ pub fn router(
         authz: crate::authz::AuthzCache::new(AUTHZ_CACHE_TTL),
         live,
         channels: crate::live::LiveChannels::new(),
+        id0,
     };
 
     // The built SPA under /app: real files in /app/assets/* are served from disk;
@@ -168,6 +174,13 @@ pub fn router(
         .route("/v1/workbooks/{id}/session/close", post(session::close))
         .fallback(spa_fallback)
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
+        // Runs inside the session layer (so `Session` is available): when id0 is
+        // enabled, a valid id0 bearer token establishes the session. A no-op when
+        // id0 is unset or no/invalid token is present.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::id0::bearer_auth,
+        ))
         .layer(sessions)
         .with_state(state)
 }
