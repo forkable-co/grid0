@@ -40,6 +40,13 @@ const MIN_ROW_H = 16; // smallest a row can be dragged to (px)
 // from the server, so a burst of peer edits collapses to one full re-pull (ADR
 // 0005 Phase 2). Display already updates per-patch off the warm server session.
 const RESEED_DEBOUNCE_MS = 600;
+// Above this stored size, the client WASM engine is NOT seeded with the whole
+// document (ADR 0005 Phase 3 / ADR 0003): the full-document download + parse is
+// the one O(document) client cost left, so past the threshold the grid runs
+// purely off server viewport reads (O(viewport)). Instant local editing is the
+// small/medium-document optimisation; large documents round-trip to the server
+// per edit, which is already a supported path. In bytes of the stored workbook.
+const LARGE_DOC_BYTES = 2 * 1024 * 1024;
 
 // A live column/row resize drag.
 interface Resize {
@@ -676,7 +683,18 @@ function Sheet({
 
   // Seed (or re-seed) the client-side engine from the workbook's stored bytes, so
   // local edits start from the server's truth. Marks `localStale` false on success.
+  //
+  // Past `LARGE_DOC_BYTES` this is skipped entirely (ADR 0005 Phase 3): seeding
+  // means downloading + parsing the whole workbook, the last O(document) client
+  // cost. Large documents instead stay `localStale` and run off server viewport
+  // reads — display, sizes, edits and undo all already fall back to the server on
+  // that flag — so a big workbook opens in O(viewport), trading instant local
+  // edits (a small/medium-doc optimisation) for a per-edit server round-trip.
   const seedLocal = useCallback(async () => {
+    if (workbook.byte_len > LARGE_DOC_BYTES) {
+      localStale.current = true; // never seed a large doc; serve it from the server
+      return;
+    }
     try {
       const bytes = await api.rawBytes(workbook.id);
       const ok = await engineRef.current!.load(workbook.format, bytes);
@@ -684,7 +702,7 @@ function Sheet({
     } catch {
       localStale.current = true;
     }
-  }, [workbook.id, workbook.format]);
+  }, [workbook.id, workbook.format, workbook.byte_len]);
 
   // Workbook identity (or an external version bump): reset to the first sheet and
   // reload the workbook-wide bits (catalog, sheet list, client engine).
