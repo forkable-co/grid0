@@ -14,6 +14,15 @@ pub struct Config {
     /// Directory holding the built SPA (`web/dist`), served under `/app`. When it
     /// does not exist (e.g. the frontend hasn't been built), `/app` simply 404s.
     pub web_dist: String,
+    /// Operator assertion that this is a **multi-node** deployment with
+    /// workbook→node edge affinity in place (ADR 0006). The live editing model
+    /// (ADR 0005) keeps a warm session and an in-memory broadcast channel per
+    /// `(tenant, workbook)` in **one** process, so correctness across replicas
+    /// requires every request for a workbook to reach the same node. The binary
+    /// cannot count its own replicas, so this is only an assertion: unset (the
+    /// default) means single-node; set means the operator has configured affinity.
+    /// It changes no routing — it only makes the startup log honest.
+    pub multinode: bool,
 }
 
 impl Config {
@@ -30,6 +39,9 @@ impl Config {
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
             web_dist: std::env::var("WEB_DIST").unwrap_or_else(|_| "web/dist".to_string()),
+            multinode: std::env::var("GRID0_MULTINODE")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false),
         })
     }
 }

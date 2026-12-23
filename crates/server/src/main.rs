@@ -49,6 +49,24 @@ async fn main() -> anyhow::Result<()> {
 
     let cfg = config::Config::from_env()?;
 
+    // State the live-editing deployment assumption loudly (ADR 0006). Warm sessions
+    // and the live broadcast channel are per-process, so correctness across replicas
+    // needs workbook→node edge affinity; the binary can't count its own replicas, so
+    // this is an operator assertion, not an enforced guard.
+    if cfg.multinode {
+        tracing::warn!(
+            "GRID0_MULTINODE set: assuming workbook→node edge affinity is configured \
+             (ADR 0006). Without it, clients of one workbook on different nodes diverge \
+             and live updates don't cross nodes."
+        );
+    } else {
+        tracing::info!(
+            "single-node live editing (ADR 0005/0006): one replica holds all warm \
+             sessions and broadcast channels. Set GRID0_MULTINODE=1 only with \
+             workbook→node edge affinity in place."
+        );
+    }
+
     let pool = PgPoolOptions::new()
         .max_connections(cfg.max_connections)
         .connect(&cfg.database_url)
