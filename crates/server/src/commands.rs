@@ -216,8 +216,9 @@ fn workbook_diff(before: &Workbook, after: &Workbook) -> Option<ChangedRegion> {
         if !only_cells_differ(b, a) {
             return None; // non-cell state changed — re-read the viewport to be safe
         }
-        if let Some(range) = bounding_a1(&a.cells.diff(&b.cells)) {
-            sheets.push(SheetRegion { sheet: i, range });
+        let ranges = cluster_a1(&a.cells.diff(&b.cells));
+        if !ranges.is_empty() {
+            sheets.push(SheetRegion { sheet: i, ranges });
         }
     }
     // Changed overall, but nothing landed as a cell rectangle (e.g. only `Arc`
@@ -238,25 +239,118 @@ fn only_cells_differ(before: &Sheet, after: &Sheet) -> bool {
     a == b
 }
 
-/// The A1 bounding range covering every changed cell (`"B5:C9"`, or `"A1"` for a
-/// single cell); `None` for an empty set. A bounding box can over-cover a scattered
-/// edit, which is safe — the watcher re-reads that rectangle.
-fn bounding_a1(cells: &[CellRef]) -> Option<String> {
-    let first = cells.first()?;
-    let (mut min_r, mut max_r) = (first.row, first.row);
-    let (mut min_c, mut max_c) = (first.col, first.col);
-    for c in &cells[1..] {
-        min_r = min_r.min(c.row);
-        max_r = max_r.max(c.row);
-        min_c = min_c.min(c.col);
-        max_c = max_c.max(c.col);
+/// At most this many rectangles per sheet in a region. Beyond it the tightest pairs
+/// are merged (a safe superset) so the payload and the watcher's re-read count stay
+/// bounded no matter how many disjoint clusters an edit touches.
+const MAX_RECTS_PER_SHEET: usize = 8;
+/// Above this many seed runs the edit is too fragmented to cluster cheaply (greedy
+/// merge is O(runs³)), so a single bounding box is emitted — the pre-refinement
+/// behaviour, still a safe superset.
+const MAX_SEED_RUNS: usize = 64;
+
+/// A 0-based inclusive cell rectangle, the internal unit of region clustering.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Rect {
+    r0: u32,
+    r1: u32,
+    c0: u32,
+    c1: u32,
+}
+
+impl Rect {
+    fn cell(c: &CellRef) -> Self {
+        Rect { r0: c.row, r1: c.row, c0: c.col, c1: c.col }
     }
-    let top_left = CellRef::new(min_r, min_c).a1();
-    Some(if min_r == max_r && min_c == max_c {
-        top_left
+    fn area(&self) -> u64 {
+        u64::from(self.r1 - self.r0 + 1) * u64::from(self.c1 - self.c0 + 1)
+    }
+    fn union(&self, o: &Rect) -> Rect {
+        Rect {
+            r0: self.r0.min(o.r0),
+            r1: self.r1.max(o.r1),
+            c0: self.c0.min(o.c0),
+            c1: self.c1.max(o.c1),
+        }
+    }
+    /// `"B5"` for a single cell, else `"B5:C9"`.
+    fn a1(&self) -> String {
+        let top_left = CellRef::new(self.r0, self.c0).a1();
+        if self.r0 == self.r1 && self.c0 == self.c1 {
+            top_left
+        } else {
+            format!("{top_left}:{}", CellRef::new(self.r1, self.c1).a1())
+        }
+    }
+}
+
+/// The changed cells of one sheet as a small set of tight A1 rectangles whose union
+/// covers them all (empty input → no rectangles). Disjoint edits stay separate
+/// rectangles instead of one bounding box bridging them; a superset is always safe,
+/// so this never under-reports. See [`vertical_runs`] / [`greedy_merge`].
+fn cluster_a1(cells: &[CellRef]) -> Vec<String> {
+    if cells.is_empty() {
+        return Vec::new();
+    }
+    let runs = vertical_runs(cells);
+    let rects = if runs.len() > MAX_SEED_RUNS {
+        // Too fragmented to cluster cheaply: one bounding box (a safe superset).
+        vec![runs.iter().fold(runs[0], |acc, r| acc.union(r))]
     } else {
-        format!("{top_left}:{}", CellRef::new(max_r, max_c).a1())
-    })
+        greedy_merge(runs, MAX_RECTS_PER_SHEET)
+    };
+    rects.iter().map(Rect::a1).collect()
+}
+
+/// Collapse changed cells into vertical runs — maximal same-column, consecutive-row
+/// spans — as the seed rectangles for clustering (O(n log n)). A column-shaped edit
+/// (a recalc down a formula column) collapses to one run; a contiguous block becomes
+/// one run per column, which [`greedy_merge`] then stitches back for free.
+fn vertical_runs(cells: &[CellRef]) -> Vec<Rect> {
+    let mut sorted = cells.to_vec();
+    sorted.sort_unstable_by(|a, b| a.col.cmp(&b.col).then(a.row.cmp(&b.row)));
+    let mut runs: Vec<Rect> = Vec::new();
+    for c in sorted {
+        match runs.last_mut() {
+            // Extend the current run down one row in the same column.
+            Some(last) if last.c0 == c.col && c.row == last.r1 + 1 => last.r1 = c.row,
+            // Defensive dedup: `diff` yields unique cells, but a repeat is a no-op.
+            Some(last) if last.c0 == c.col && (last.r0..=last.r1).contains(&c.row) => {}
+            _ => runs.push(Rect::cell(&c)),
+        }
+    }
+    runs
+}
+
+/// Merge seed rectangles greedily — always the pair whose merged bounding box adds
+/// the least empty area — until at most `max_rects` remain and the cheapest remaining
+/// merge would waste space (bridge two genuinely separate clusters). Merging only
+/// grows rectangles, so the result always covers every input cell. O(k³) in the seed
+/// count `k`, which [`cluster_a1`] caps at [`MAX_SEED_RUNS`].
+fn greedy_merge(mut rects: Vec<Rect>, max_rects: usize) -> Vec<Rect> {
+    while rects.len() > 1 {
+        // The pair with the least added area (merged area − the two areas; negative
+        // when they overlap, zero when they abut — both strictly worth doing).
+        let mut best: Option<(usize, usize, i64)> = None;
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let added = rects[i].union(&rects[j]).area() as i64
+                    - rects[i].area() as i64
+                    - rects[j].area() as i64;
+                if best.is_none_or(|(_, _, b)| added < b) {
+                    best = Some((i, j, added));
+                }
+            }
+        }
+        let (i, j, added) = best.expect("len >= 2 yields a pair");
+        // Stop once within the cap and the cheapest merge would bridge a real gap.
+        if rects.len() <= max_rects && added > 0 {
+            break;
+        }
+        let merged = rects[i].union(&rects[j]);
+        rects.swap_remove(j); // j > i, so index i is unaffected
+        rects[i] = merged;
+    }
+    rects
 }
 
 /// Build the workbook-command registry.
@@ -699,7 +793,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_cell_edit_reports_its_changed_region() {
-        // A plain cell edit pins a precise region — the bounding A1 range of the
+        // A plain cell edit pins a precise region — a tight A1 rectangle covering the
         // changed cells — so a live watcher re-reads only that rectangle instead of
         // its whole viewport (ADR 0005 Phase 2 region-in-patch).
         let ctx = WorkbookCtx::new_blank("xlsx");
@@ -711,8 +805,8 @@ mod tests {
             "region names the edited sheet (index 0): {out}"
         );
         assert_eq!(
-            out["region"]["sheets"][0]["range"],
-            json!("B5"),
+            out["region"]["sheets"][0]["ranges"],
+            json!(["B5"]),
             "region is the single edited cell: {out}"
         );
     }
@@ -726,6 +820,92 @@ mod tests {
         let out = exec(&ctx, "home.insertSheet", json!({})).await;
         assert_eq!(out["changed"], json!(true), "inserting a sheet changed the workbook: {out}");
         assert_eq!(out["region"], json!(null), "a structural change pins no region: {out}");
+    }
+
+    // --- region clustering (`cluster_a1`) -----------------------------------------
+
+    fn cells(refs: &[(u32, u32)]) -> Vec<CellRef> {
+        refs.iter().map(|&(row, col)| CellRef::new(row, col)).collect()
+    }
+
+    #[test]
+    fn cluster_empty_is_no_rectangles() {
+        assert!(cluster_a1(&[]).is_empty());
+    }
+
+    #[test]
+    fn cluster_single_cell_is_one_ref() {
+        assert_eq!(cluster_a1(&cells(&[(4, 1)])), vec!["B5"]); // row 4, col 1 → B5
+    }
+
+    #[test]
+    fn cluster_contiguous_block_is_one_tight_rect() {
+        // A 3×3 block A1:C3 — seeded as 3 column runs, stitched back for free.
+        let block: Vec<CellRef> =
+            (0..3).flat_map(|r| (0..3).map(move |c| CellRef::new(r, c))).collect();
+        assert_eq!(cluster_a1(&block), vec!["A1:C3"]);
+    }
+
+    #[test]
+    fn cluster_column_run_stays_one_rect() {
+        // A recalc down column A, A1:A1000 — one tight rectangle, not 1000 cells.
+        let col: Vec<CellRef> = (0..1000).map(|r| CellRef::new(r, 0)).collect();
+        assert_eq!(cluster_a1(&col), vec!["A1:A1000"]);
+    }
+
+    #[test]
+    fn cluster_disjoint_edits_stay_separate_not_bridged() {
+        // A tall column plus one far-away cell: two tight rectangles, never the
+        // bounding box A1:F1000 that would bridge them.
+        let mut c = cells(&[(0, 5)]); // F1
+        c.extend((0..1000).map(|r| CellRef::new(r, 0))); // A1:A1000
+        let mut got = cluster_a1(&c);
+        got.sort();
+        assert_eq!(got, vec!["A1:A1000", "F1"]);
+    }
+
+    #[test]
+    fn cluster_adjacent_rects_abut_into_one() {
+        // Two cells abutting across a column boundary merge for free (zero added area).
+        assert_eq!(cluster_a1(&cells(&[(0, 0), (0, 1)])), vec!["A1:B1"]);
+    }
+
+    #[test]
+    fn cluster_caps_rect_count_by_merging_tightest() {
+        // More disjoint clusters than the cap: the result is capped, and its union
+        // still covers every changed cell (a safe superset).
+        let scattered: Vec<CellRef> =
+            (0..MAX_RECTS_PER_SHEET as u32 + 4).map(|k| CellRef::new(k * 10, k * 10)).collect();
+        let ranges = cluster_a1(&scattered);
+        assert!(ranges.len() <= MAX_RECTS_PER_SHEET, "rect count is capped: {ranges:?}");
+        assert!(covers(&ranges, &scattered), "the capped cover still holds every cell");
+    }
+
+    #[test]
+    fn cluster_too_fragmented_falls_back_to_bounding_box() {
+        // Past MAX_SEED_RUNS disjoint single cells: one bounding box, still covering.
+        let many: Vec<CellRef> =
+            (0..MAX_SEED_RUNS as u32 + 5).map(|k| CellRef::new(k, k)).collect();
+        let ranges = cluster_a1(&many);
+        assert_eq!(ranges.len(), 1, "fragmented edit collapses to one box: {ranges:?}");
+        assert!(covers(&ranges, &many), "the bounding box still holds every cell");
+    }
+
+    /// Every cell falls inside at least one of the A1 rectangles — the cover invariant.
+    fn covers(ranges: &[String], cells: &[CellRef]) -> bool {
+        let rects: Vec<Rect> = ranges
+            .iter()
+            .map(|a1| {
+                let (lo, hi) = a1.split_once(':').unwrap_or((a1, a1));
+                let (a, b) = (CellRef::parse(lo).unwrap(), CellRef::parse(hi).unwrap());
+                Rect { r0: a.row, r1: b.row, c0: a.col, c1: b.col }
+            })
+            .collect();
+        cells.iter().all(|c| {
+            rects.iter().any(|r| {
+                (r.r0..=r.r1).contains(&c.row) && (r.c0..=r.c1).contains(&c.col)
+            })
+        })
     }
 
     /// Run an engine command through the bridge and return its honest outcome JSON.
