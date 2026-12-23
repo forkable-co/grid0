@@ -338,10 +338,12 @@ export interface CellGridStyle {
 }
 
 // The cells a live write changed (ADR 0005 Phase 2 region-in-patch), carried on a
-// `version` SSE event: each entry is a sheet index and an A1 bounding range of the
-// changed cells, so a watcher re-reads only that rectangle. A `null` region (not
-// this type) means "re-read the viewport" — a structural or non-cell change.
-export type ChangedRegion = { sheets: { sheet: number; range: string }[] };
+// `version` SSE event: each entry is a sheet index and a small set of tight A1
+// rectangles (`ranges`) whose union covers that sheet's changed cells, so a watcher
+// re-reads only those rectangles — disjoint edits stay separate instead of one box
+// bridging them. A `null` region (not this type) means "re-read the viewport" — a
+// structural or non-cell change.
+export type ChangedRegion = { sheets: { sheet: number; ranges: string[] }[] };
 
 export interface GridData {
   range: string;

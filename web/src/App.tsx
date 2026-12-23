@@ -157,6 +157,11 @@ function unionRect(a: Rect, b: Rect): Rect {
   };
 }
 
+// A sheet keeps at most this many pending changed rectangles between reconciles;
+// past it they collapse to their bounding box, so a long patch burst can't grow the
+// pending set without bound (the server already caps rects per patch).
+const MAX_PENDING_RECTS = 32;
+
 // Overlay the cells of a freshly-read sub-rectangle `patch` (its top-left at
 // absolute (patchTop, patchLeft)) onto a copy of the loaded band `base` (top-left
 // at (baseTop, baseLeft)), returning a new `GridData`. Cells outside the band are
@@ -861,10 +866,11 @@ function Sheet({
   // (Lazy viewport hydration — dropping the full re-seed entirely — is Phase 3.)
   const reconciling = useRef(false);
   const pendingV = useRef(0);
-  // The union of changed regions across patches not yet reconciled. `full` means a
+  // The changed regions across patches not yet reconciled. `full` means a
   // structural/non-cell change (or a resync) landed, so the viewport is re-read
-  // whole; otherwise `sheets` maps a sheet index to the bounding rect of its edits.
-  const pendingRegion = useRef<{ full: boolean; sheets: Map<number, Rect> }>({
+  // whole; otherwise `sheets` maps a sheet index to the list of tight rectangles its
+  // edits touched (kept separate, not unioned, so disjoint edits re-read tightly).
+  const pendingRegion = useRef<{ full: boolean; sheets: Map<number, Rect[]> }>({
     full: false,
     sheets: new Map(),
   });
@@ -893,41 +899,72 @@ function Sheet({
       acc.sheets.clear();
     } else if (!acc.full) {
       for (const s of region.sheets) {
-        const rect = parseA1Range(s.range);
-        if (!rect) {
+        const rects: Rect[] = [];
+        let bad = false;
+        for (const r of s.ranges) {
+          const rect = parseA1Range(r);
+          if (!rect) {
+            bad = true;
+            break;
+          }
+          rects.push(rect);
+        }
+        if (bad) {
           acc.full = true;
           acc.sheets.clear();
           break;
         }
-        const prev = acc.sheets.get(s.sheet);
-        acc.sheets.set(s.sheet, prev ? unionRect(prev, rect) : rect);
+        const merged = (acc.sheets.get(s.sheet) ?? []).concat(rects);
+        // Keep the rects separate, but collapse to one box past the cap so a long
+        // burst can't grow the pending set without bound.
+        acc.sheets.set(
+          s.sheet,
+          merged.length > MAX_PENDING_RECTS ? [merged.reduce(unionRect)] : merged,
+        );
       }
     }
     if (reconciling.current) return; // a reconcile is running; it will pick up pendingV + region
     reconciling.current = true;
-    // Re-read just what moved: the whole viewport on a full patch, else only the
-    // changed rect on the viewed sheet (merged in), and nothing when the change is
-    // off-sheet or off-screen. Uses the base band's own `range` to place the
-    // overlay, so a scroll mid-flight can't misalign it.
-    const reloadViewport = async (pass: { full: boolean; sheets: Map<number, Rect> }) => {
+    // Re-read just what moved: the whole viewport on a full patch, else each changed
+    // rectangle on the viewed sheet (clipped to the loaded band, read in parallel and
+    // merged in), and nothing when every change is off-sheet or off-screen. Uses the
+    // base band's own `range` to place each overlay, so a scroll mid-flight can't
+    // misalign it.
+    const reloadViewport = async (pass: { full: boolean; sheets: Map<number, Rect[]> }) => {
       if (pass.full) {
         await load();
         return;
       }
-      const rect = pass.sheets.get(activeSheet);
-      if (!rect) return; // nothing on the sheet in view changed
-      const top = Math.max(rect.top, loadBand.top);
-      const bottom = Math.min(rect.bottom, loadBand.bottom);
-      const left = Math.max(rect.left, colBand.left);
-      const right = Math.min(rect.right, colBand.right);
-      if (top > bottom || left > right) return; // the change is outside the loaded band
-      const sub = `${colLabel(left)}${top + 1}:${colLabel(right)}${bottom + 1}`;
+      const rects = pass.sheets.get(activeSheet);
+      if (!rects || rects.length === 0) return; // nothing on the sheet in view changed
+      const clipped = rects
+        .map((rect) => ({
+          top: Math.max(rect.top, loadBand.top),
+          bottom: Math.min(rect.bottom, loadBand.bottom),
+          left: Math.max(rect.left, colBand.left),
+          right: Math.min(rect.right, colBand.right),
+        }))
+        .filter((r) => r.top <= r.bottom && r.left <= r.right); // drop fully off-screen rects
+      if (clipped.length === 0) return; // every change is outside the loaded band
       try {
-        const patch = await api.readGrid(workbook.id, activeSheet, sub);
+        const patches = await Promise.all(
+          clipped.map(async (r) => ({
+            r,
+            patch: await api.readGrid(
+              workbook.id,
+              activeSheet,
+              `${colLabel(r.left)}${r.top + 1}:${colLabel(r.right)}${r.bottom + 1}`,
+            ),
+          })),
+        );
         setGrid((base) => {
           if (!base) return base;
           const origin = parseA1Range(base.range);
-          return origin ? mergeGrid(base, origin.top, origin.left, patch, top, left) : base;
+          if (!origin) return base;
+          return patches.reduce(
+            (acc, { r, patch }) => mergeGrid(acc, origin.top, origin.left, patch, r.top, r.left),
+            base,
+          );
         });
       } catch (e) {
         onError(String(e));

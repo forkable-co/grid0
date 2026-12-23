@@ -54,12 +54,16 @@ pub struct ChangedRegion {
     pub sheets: Vec<SheetRegion>,
 }
 
-/// One sheet's changed cells, as a single A1 bounding range. A superset is safe —
-/// the watcher re-reads that rectangle — so a scattered edit is reported as its
-/// bounding box rather than a cell list. `sheet` is the 0-based sheet index a client
-/// reads by (valid because `region` is suppressed whenever sheets are reordered).
+/// One sheet's changed cells, as a small set of tight A1 rectangles (`ranges`) whose
+/// union covers every changed cell. The server clusters the changed cells so that
+/// disjoint edits (e.g. a recalc down a column plus a stray summary cell) are two
+/// tight rectangles rather than one bounding box bridging them; a watcher re-reads
+/// each rectangle (∩ its viewport). A superset is always safe — merging only grows
+/// rectangles — so clustering never under-reports. `sheet` is the 0-based sheet index
+/// a client reads by (valid because `region` is suppressed whenever sheets are
+/// reordered).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SheetRegion {
     pub sheet: usize,
-    pub range: String,
+    pub ranges: Vec<String>,
 }
