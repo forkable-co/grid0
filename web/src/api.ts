@@ -182,6 +182,28 @@ export const api = {
   closeSession: (id: string) =>
     client.POST("/v1/workbooks/{id}/session/close", { params: { path: { id } } }).catch(() => {}),
 
+  // Open (or rejoin) the warm editing session, returning its current version.
+  // Used to re-base after a live "resync" event (below), when the new version
+  // isn't carried in hand.
+  openSession: (id: string) =>
+    client.POST("/v1/workbooks/{id}/session/open", { params: { path: { id } } }).then(unwrap),
+
+  // Watch a workbook's live patch stream (ADR 0005 Phase 2). Opens an
+  // EventSource to the server's SSE endpoint: `onVersion` fires with the new
+  // version whenever any writer (a peer, or an undo/redo) moves the workbook, so
+  // the client re-reads its viewport; `onResync` fires when this watcher fell
+  // behind the channel buffer and should re-read from scratch. Returns a disposer
+  // that closes the stream. Same-origin, so the session cookie rides along.
+  watchVersions: (id: string, onVersion: (v: number) => void, onResync: () => void): (() => void) => {
+    const es = new EventSource(`/v1/workbooks/${id}/session/events`, { withCredentials: true });
+    es.addEventListener("version", (e) => {
+      const v = Number((e as MessageEvent).data);
+      if (Number.isFinite(v)) onVersion(v);
+    });
+    es.addEventListener("resync", () => onResync());
+    return () => es.close();
+  },
+
   // Set one cell's input (text, number or =formula); returns the bumped version
   // and the history flags after the edit.
   setCell: (id: string, sheet: number, cell: string, input: string, expectedVersion: number) =>

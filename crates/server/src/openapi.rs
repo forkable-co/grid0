@@ -31,6 +31,7 @@ use utoipa::OpenApi;
         crate::routes::workbooks::remove_grant,
         crate::routes::session::open,
         crate::routes::session::run,
+        crate::routes::session::events,
         crate::routes::session::close,
     ),
     components(schemas(
