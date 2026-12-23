@@ -431,6 +431,15 @@ function Sheet({
 }) {
   const [grid, setGrid] = useState<GridData | null>(null);
   const [version, setVersion] = useState(workbook.version);
+  // The current version, mirrored synchronously so the long-lived live-patch
+  // handler (ADR 0005 Phase 2) sees our own writes immediately and skips the echo
+  // for an edit we just made, rather than racing React's render. Every version
+  // change goes through `applyVersion`.
+  const versionRef = useRef(workbook.version);
+  const applyVersion = useCallback((v: number) => {
+    versionRef.current = v;
+    setVersion(v);
+  }, []);
   // Whether there is an edit to undo / redo (server-tracked history under the
   // stateless model); drives the toolbar buttons.
   const [canUndo, setCanUndo] = useState(workbook.can_undo);
@@ -676,7 +685,7 @@ function Sheet({
   // Workbook identity (or an external version bump): reset to the first sheet and
   // reload the workbook-wide bits (catalog, sheet list, client engine).
   useEffect(() => {
-    setVersion(workbook.version);
+    applyVersion(workbook.version);
     setCanUndo(workbook.can_undo);
     setCanRedo(workbook.can_redo);
     setActiveSheet(0);
@@ -684,7 +693,7 @@ function Sheet({
     loadSheets();
     localStale.current = true;
     seedLocal();
-  }, [workbook.id, workbook.version, workbook.can_undo, workbook.can_redo, loadCatalog, loadSheets, seedLocal]);
+  }, [workbook.id, workbook.version, workbook.can_undo, workbook.can_redo, loadCatalog, loadSheets, seedLocal, applyVersion]);
 
   // Reset the selection when the viewed sheet/workbook changes.
   useEffect(() => {
@@ -717,6 +726,60 @@ function Sheet({
     return () => {
       api.closeSession(id);
     };
+  }, [workbook.id]);
+
+  // ---- Live multi-writer reconciliation (ADR 0005 Phase 2) ----
+  // A peer's write (or an undo/redo) moves the workbook; the server publishes the
+  // new version on the SSE stream and we re-pull its state here, keeping the
+  // user's current sheet, selection and any in-progress edit. `expected_version`
+  // is a hint now, so we simply re-base and re-read. Re-seeding the local WASM
+  // engine is the honest-but-heavy first cut (a full byte re-pull); lazy viewport
+  // hydration is Phase 3. Overlapping patches coalesce to the latest version.
+  const reconciling = useRef(false);
+  const pendingV = useRef(0);
+  const reconcileRef = useRef<(v: number, force: boolean) => void>(() => {});
+  reconcileRef.current = (v, force) => {
+    if (!force && v <= versionRef.current) return; // our own echo, or stale
+    pendingV.current = Math.max(pendingV.current, v);
+    if (reconciling.current) return; // a reconcile is running; it will pick up pendingV
+    reconciling.current = true;
+    void (async () => {
+      try {
+        let done = -1;
+        while (pendingV.current > done) {
+          done = pendingV.current;
+          applyVersion(done);
+          localStale.current = true; // the local engine no longer matches the server
+          await seedLocal(); // re-pull bytes so local reads reflect the peer's edit
+          await loadCatalog();
+          await loadSheets(); // a peer may have added / removed / renamed a sheet
+          await load(); // the viewport
+          await loadCell(selRef); // the ribbon's active-cell state
+        }
+      } finally {
+        reconciling.current = false;
+      }
+    })();
+  };
+
+  // Subscribe to the workbook's live patch stream for its whole lifetime. Keyed
+  // only on the workbook id so the connection isn't torn down as unrelated state
+  // changes; the handler reads the latest reconcile via the ref.
+  useEffect(() => {
+    const id = workbook.id;
+    const stop = api.watchVersions(
+      id,
+      (v) => reconcileRef.current(v, false),
+      () => {
+        // Fell behind the buffer: ask the server for the current version and
+        // re-read from scratch regardless of what we last saw.
+        api
+          .openSession(id)
+          .then((s) => reconcileRef.current(s.version, true))
+          .catch(() => {});
+      },
+    );
+    return stop;
   }, [workbook.id]);
 
   // The sheet's scroll geometry: from the local engine when live, else the server.
@@ -904,7 +967,7 @@ function Sheet({
         value,
         version,
       );
-      setVersion(v);
+      applyVersion(v);
       applyHistoryFlags(cu, cr);
       if (!localApplied) await load(); // server is the display source when no local engine
       await loadCell(ref);
@@ -931,7 +994,7 @@ function Sheet({
         { sheet: idx },
         version,
       );
-      setVersion(v);
+      applyVersion(v);
     } catch {
       /* reads/edits still use the explicit index below */
     }
@@ -1202,7 +1265,7 @@ function Sheet({
       let v = paste.version;
       if (!paste.outcome.ok) {
         setStatus(`paste: ${paste.outcome.message ?? "could not paste here"}`);
-        setVersion(v);
+        applyVersion(v);
         if (localApplied) {
           // We painted a paste the server refused — restore its truth and re-seed.
           localStale.current = true;
@@ -1217,7 +1280,7 @@ function Sheet({
         setCutSource(null);
         cutTextRef.current = null;
       }
-      setVersion(v);
+      applyVersion(v);
       onError("");
       // In sync iff we applied the same commands locally; otherwise re-seed later.
       localStale.current = !localApplied;
@@ -1310,7 +1373,7 @@ function Sheet({
         dir === "undo"
           ? await api.undo(workbook.id, version)
           : await api.redo(workbook.id, version);
-      setVersion(res.version);
+      applyVersion(res.version);
       setCanUndo(res.can_undo);
       setCanRedo(res.can_redo);
       if (res.changed) {
@@ -1376,7 +1439,7 @@ function Sheet({
         localArgs,
         version,
       );
-      setVersion(v);
+      applyVersion(v);
       applyHistoryFlags(cu, cr);
       if (outcome.changed) {
         onError("");

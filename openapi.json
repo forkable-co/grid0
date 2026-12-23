@@ -635,6 +635,39 @@
         }
       }
     },
+    "/v1/workbooks/{id}/session/events": {
+      "get": {
+        "tags": [
+          "editing"
+        ],
+        "summary": "`GET /v1/workbooks/{id}/session/events` — the workbook's live patch stream\n(ADR 0005, Phase 2).",
+        "description": "A `view`-gated Server-Sent Events channel: each `version` event carries the\nworkbook version reached by some writer, so the client re-reads its viewport\noff the warm session. One-way (server→client); edits keep flowing through\n`…/session/run`. A `resync` event means this watcher fell behind the channel\nbuffer and should re-read from scratch — the same action it takes for any\npatch, so the client can treat the two alike. The stream is tenant-scoped by\nthe subscription key, so it never carries another tenant's workbook.",
+        "operationId": "events",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Workbook id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "SSE stream of version patches (text/event-stream)",
+            "content": {
+              "text/event-stream": {}
+            }
+          },
+          "404": {
+            "description": "Workbook not found or not viewable"
+          }
+        }
+      }
+    },
     "/v1/workbooks/{id}/session/open": {
       "post": {
         "tags": [

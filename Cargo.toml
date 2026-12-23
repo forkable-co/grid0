@@ -37,6 +37,9 @@ grid0-sheet = { path = "crates/grid0-sheet" }
 # --- Third-party (versions aligned with 0-libs) ---------------------------------
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+# Adapts a `tokio::sync::broadcast` receiver into a `Stream` for the live
+# patch-channel SSE endpoint (ADR 0005, Phase 2). MIT.
+tokio-stream = { version = "0.1", features = ["sync"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 serde = { version = "1", features = ["derive"] }

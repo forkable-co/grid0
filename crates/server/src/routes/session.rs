@@ -18,12 +18,29 @@
 //! stateless `…/commands` path (or an undo/redo) moves the stored version, which
 //! this path detects on the next write (optimistic guard → the session is dropped
 //! and reloaded). The SPA uses one path per workbook, so the two do not race.
+//!
+//! **Live multi-writer (ADR 0005, Phase 2).** The warm session is the single
+//! linearization point for a workbook, so concurrent writers from the same tenant
+//! share one authoritative engine and the server's apply order decides the
+//! outcome. `expected_version` on `…/run` is therefore a *hint*, not a gate: a
+//! writer is not rejected for not having seen a peer's edit — its command applies
+//! on top of current state (server total order / last-writer-wins per command),
+//! which is also what keeps formula recalc exact. The only hard conflict left is
+//! the warm session diverging from the store underneath it (a stateless write or
+//! an undo/redo landed first), still caught by the store's optimistic guard. On
+//! every successful write the new version is published to `…/session/events`
+//! (SSE) so other watchers re-read their viewport.
 
 use axum::Json;
 use axum::extract::{Path, State};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::convert::Infallible;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::{Stream, StreamExt};
 use tower_sessions::Session;
 use uuid::Uuid;
 use zero_authz::ObjectRef;
@@ -32,9 +49,9 @@ use crate::auth::require_user;
 use crate::authz;
 use crate::commands::{WorkbookCtx, registry};
 use crate::error::{AppError, Result};
-use crate::live::Handle;
+use crate::live::{Handle, Patch};
 use crate::routes::AppState;
-use crate::routes::commands::{CommandResult, map_cmd_err, version_ok};
+use crate::routes::commands::{CommandResult, map_cmd_err};
 use crate::store::{UndoSnapshot, Written, WorkbookBody};
 
 /// Authorize against the workbook: 404 if not viewable, else whether the caller
@@ -139,11 +156,12 @@ pub async fn run(
 
     let handle = ensure_handle(&st, user.tenant_id, id).await?;
     let base = handle.version.load(Ordering::SeqCst);
-    if writes && !version_ok(req.expected_version, base) {
-        return Err(AppError::Conflict(
-            "workbook was modified by another write; reopen the session",
-        ));
-    }
+    // `expected_version` is a *hint*, not a gate (ADR 0005 Phase 2): the warm
+    // session is the single linearization point, so a writer that hasn't yet seen
+    // a peer's edit is not rejected — its command applies on current state and the
+    // server's order decides. The real conflict (warm session vs the store under
+    // it) is still caught by the store's optimistic guard on `base` below.
+    let _ = req.expected_version;
 
     // The undo snapshot is the warm session's state *before* this command. Since
     // save-on-write keeps the session in step with the store, that equals the
@@ -202,6 +220,12 @@ pub async fn run(
         match st.store.write_edit(user.tenant_id, id, body, base, undo).await? {
             Written::Ok(v) => {
                 handle.version.store(v, Ordering::SeqCst);
+                // Tell every other watcher the workbook moved so they re-read
+                // their viewport (ADR 0005 Phase 2). Best-effort: no watchers =
+                // no-op. The caller learns `v` from this response, so its own
+                // echoed patch is a cheap version-equal no-op on the client.
+                st.channels
+                    .broadcast((user.tenant_id, id), Patch { version: v });
                 return Ok(Json(CommandResult {
                     version: v,
                     result,
@@ -226,6 +250,48 @@ pub async fn run(
         can_undo: None,
         can_redo: None,
     }))
+}
+
+/// `GET /v1/workbooks/{id}/session/events` — the workbook's live patch stream
+/// (ADR 0005, Phase 2).
+///
+/// A `view`-gated Server-Sent Events channel: each `version` event carries the
+/// workbook version reached by some writer, so the client re-reads its viewport
+/// off the warm session. One-way (server→client); edits keep flowing through
+/// `…/session/run`. A `resync` event means this watcher fell behind the channel
+/// buffer and should re-read from scratch — the same action it takes for any
+/// patch, so the client can treat the two alike. The stream is tenant-scoped by
+/// the subscription key, so it never carries another tenant's workbook.
+#[utoipa::path(
+    get, path = "/v1/workbooks/{id}/session/events", tag = "editing",
+    params(("id" = Uuid, Path, description = "Workbook id")),
+    responses(
+        (status = 200, description = "SSE stream of version patches (text/event-stream)", content_type = "text/event-stream"),
+        (status = 404, description = "Workbook not found or not viewable"),
+    ),
+)]
+pub async fn events(
+    State(st): State<AppState>,
+    session: Session,
+    Path(id): Path<Uuid>,
+) -> Result<Sse<impl Stream<Item = std::result::Result<Event, Infallible>>>> {
+    let user = require_user(&session).await?;
+    // `view` is enough to watch; 404 hides a non-viewable workbook (the `edit`
+    // result is irrelevant to a read-only subscription).
+    authorize(&st, user.tenant_id, user.user_id, id).await?;
+
+    let rx = st.channels.subscribe((user.tenant_id, id));
+    let stream = BroadcastStream::new(rx).map(|item| {
+        Ok(match item {
+            Ok(patch) => Event::default()
+                .event("version")
+                .data(patch.version.to_string()),
+            // The watcher lagged past the buffer: tell it to re-read from scratch.
+            Err(_lagged) => Event::default().event("resync").data(""),
+        })
+    });
+
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }
 
 /// `POST /v1/workbooks/{id}/session/close` — drop the warm session (its last write

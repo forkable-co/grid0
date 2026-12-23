@@ -20,6 +20,7 @@ use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::commands::WorkbookCtx;
@@ -109,6 +110,75 @@ impl LiveStore {
     }
 }
 
+/// A patch broadcast to every client watching a workbook (ADR 0005, Phase 2):
+/// the authoritative `version` the workbook is now at after a write. The first
+/// cut carries only the version — a watcher re-reads its own viewport off the
+/// warm session rather than receiving the changed cells inline; a later slice
+/// can attach the changed region once the engine surfaces it.
+#[derive(Clone, Copy, Debug)]
+pub struct Patch {
+    /// The `workbooks.version` the workbook reached with this write.
+    pub version: i64,
+}
+
+/// How many unread patches a slow watcher may fall behind before it is told to
+/// resync. Patches are tiny and watchers coalesce (they re-read current state,
+/// not replay each patch), so a shallow buffer is plenty; past it the watcher
+/// gets a lag signal and re-reads from scratch.
+const CHANNEL_CAPACITY: usize = 64;
+
+/// A per-`(tenant, workbook)` broadcast hub: the live channel each watcher
+/// subscribes to and each write publishes a [`Patch`] on. Cloneable (shares one
+/// inner map). Keyed exactly like [`LiveStore`], so a channel — like a warm
+/// session — never crosses a tenant boundary.
+///
+/// Senders are created lazily on first [`subscribe`](Self::subscribe) and pruned
+/// when a broadcast finds no watchers left, so an idle workbook holds no channel
+/// (memory stays bounded by the set of *actively watched* workbooks).
+#[derive(Clone, Default)]
+pub struct LiveChannels {
+    inner: Arc<Mutex<HashMap<Key, broadcast::Sender<Patch>>>>,
+}
+
+impl LiveChannels {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Subscribe to `key`'s patch stream, creating the channel if this is the
+    /// first watcher. The returned receiver yields every [`Patch`] published
+    /// after this call; drop it to unsubscribe.
+    pub fn subscribe(&self, key: Key) -> broadcast::Receiver<Patch> {
+        let mut map = self.lock();
+        map.entry(key)
+            .or_insert_with(|| broadcast::channel(CHANNEL_CAPACITY).0)
+            .subscribe()
+    }
+
+    /// Publish `patch` to every watcher of `key`. A send fails only when no
+    /// receivers remain; that is the signal the last watcher has gone, so the
+    /// channel is pruned (the next watcher recreates it). A workbook with no
+    /// watchers costs nothing.
+    pub fn broadcast(&self, key: Key, patch: Patch) {
+        let mut map = self.lock();
+        if let Some(tx) = map.get(&key)
+            && tx.send(patch).is_err()
+        {
+            map.remove(&key);
+        }
+    }
+
+    /// Number of live channels (test-only introspection).
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Key, broadcast::Sender<Patch>>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +231,43 @@ mod tests {
         // Everything is idle past zero.
         assert_eq!(store.sweep(Duration::from_secs(0)), 1);
         assert!(store.is_empty());
+    }
+
+    #[tokio::test]
+    async fn broadcast_reaches_every_watcher_of_the_key() {
+        let chans = LiveChannels::new();
+        let k = key();
+        let mut a = chans.subscribe(k);
+        let mut b = chans.subscribe(k);
+        chans.broadcast(k, Patch { version: 7 });
+        assert_eq!(a.recv().await.unwrap().version, 7);
+        assert_eq!(b.recv().await.unwrap().version, 7);
+    }
+
+    #[tokio::test]
+    async fn broadcast_is_scoped_to_its_key() {
+        let chans = LiveChannels::new();
+        let (k1, k2) = (key(), key());
+        let mut only_k1 = chans.subscribe(k1);
+        chans.subscribe(k2); // a watcher on the other key
+        chans.broadcast(k1, Patch { version: 1 });
+        assert_eq!(only_k1.recv().await.unwrap().version, 1);
+        // k1's watcher sees only k1's patch; nothing from k2 bled in.
+        assert!(only_k1.try_recv().is_err());
+    }
+
+    #[test]
+    fn channel_is_pruned_once_its_last_watcher_leaves() {
+        let chans = LiveChannels::new();
+        let k = key();
+        let rx = chans.subscribe(k);
+        assert_eq!(chans.len(), 1);
+        drop(rx); // last watcher gone
+        // The next broadcast finds no receivers and prunes the dead channel.
+        chans.broadcast(k, Patch { version: 1 });
+        assert_eq!(chans.len(), 0);
+        // Broadcasting to an unknown / already-pruned key is a no-op.
+        chans.broadcast(k, Patch { version: 2 });
+        assert_eq!(chans.len(), 0);
     }
 }

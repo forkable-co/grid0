@@ -44,6 +44,11 @@ pub struct AppState {
     /// rebuilding one from the stored bytes each request. Save-on-write keeps it
     /// in step with the store, and an idle sweeper bounds memory.
     pub live: crate::live::LiveStore,
+    /// Per-`(tenant, workbook)` live patch channels (ADR 0005, Phase 2): a write
+    /// publishes the new version here and every watcher of that workbook (the
+    /// `…/session/events` SSE stream) re-reads its viewport. Keyed and
+    /// tenant-scoped exactly like `live`.
+    pub channels: crate::live::LiveChannels,
 }
 
 /// How long a warm editing session may sit idle before the sweeper evicts it
@@ -107,6 +112,7 @@ pub fn router(
         pool,
         authz: crate::authz::AuthzCache::new(AUTHZ_CACHE_TTL),
         live,
+        channels: crate::live::LiveChannels::new(),
     };
 
     // The built SPA under /app: real files in /app/assets/* are served from disk;
@@ -158,6 +164,7 @@ pub fn router(
         .route("/v1/workbooks/{id}/commands", post(commands::run_command))
         .route("/v1/workbooks/{id}/session/open", post(session::open))
         .route("/v1/workbooks/{id}/session/run", post(session::run))
+        .route("/v1/workbooks/{id}/session/events", get(session::events))
         .route("/v1/workbooks/{id}/session/close", post(session::close))
         .fallback(spa_fallback)
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
