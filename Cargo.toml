@@ -12,11 +12,12 @@ license = "MPL-2.0"
 # --- Platform substrate (forkable-co 0-libs) ------------------------------------
 # All pinned to ONE rev merged on 0-libs `main` (0-contrib core.md §9); a rev move
 # is its own PR (versioning.md). 0-libs is public, so CI resolves it with no token.
-zero-tenant = { git = "https://github.com/forkable-co/0-libs", rev = "f34d97aa60b387f7f1466a94c94bc01791035140" }
-zero-http = { git = "https://github.com/forkable-co/0-libs", rev = "f34d97aa60b387f7f1466a94c94bc01791035140" }
-zero-auth = { git = "https://github.com/forkable-co/0-libs", rev = "f34d97aa60b387f7f1466a94c94bc01791035140" }
-zero-authz = { git = "https://github.com/forkable-co/0-libs", rev = "f34d97aa60b387f7f1466a94c94bc01791035140" }
-zero-command = { git = "https://github.com/forkable-co/0-libs", rev = "f34d97aa60b387f7f1466a94c94bc01791035140" }
+zero-tenant = { git = "https://github.com/forkable-co/0-libs", rev = "9eb2f49b130980ee9443ba9629b896989d741785" }
+zero-http = { git = "https://github.com/forkable-co/0-libs", rev = "9eb2f49b130980ee9443ba9629b896989d741785" }
+zero-auth = { git = "https://github.com/forkable-co/0-libs", rev = "9eb2f49b130980ee9443ba9629b896989d741785" }
+zero-authz = { git = "https://github.com/forkable-co/0-libs", rev = "9eb2f49b130980ee9443ba9629b896989d741785" }
+zero-command = { git = "https://github.com/forkable-co/0-libs", rev = "9eb2f49b130980ee9443ba9629b896989d741785" }
+zero-live = { git = "https://github.com/forkable-co/0-libs", rev = "9eb2f49b130980ee9443ba9629b896989d741785" }
 
 # --- GridCraft engine (byte-oriented workbook model + calc, driven server-side) --
 # Forked into forkable-co/gridcraft (from storytold/gridcraft, MIT/Apache-2.0) and
