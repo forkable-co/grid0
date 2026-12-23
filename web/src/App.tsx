@@ -7,6 +7,7 @@ import {
   type CellGridStyle,
   type CellInfo,
   type CellValue,
+  type ChangedRegion,
   type EngineCmd,
   type GridData,
   type Identity,
@@ -116,6 +117,79 @@ function colLabel(n: number): string {
     x = Math.floor(x / 26) - 1;
   } while (x >= 0);
   return s;
+}
+
+// Inverse of `colLabel`: "A" → 0, "B" → 1, "AA" → 26.
+function colIndex(letters: string): number {
+  let n = 0;
+  for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+
+// A 0-based inclusive cell rectangle.
+type Rect = { top: number; left: number; bottom: number; right: number };
+
+// Parse an A1 ref or range ("B5" or "B5:C9") into a 0-based inclusive `Rect`;
+// `null` if it isn't a plain A1 rectangle (so the caller falls back to a full read).
+function parseA1Range(a1: string): Rect | null {
+  const one = (ref: string): { r: number; c: number } | null => {
+    const m = /^([A-Z]+)(\d+)$/.exec(ref.trim().toUpperCase());
+    return m ? { r: parseInt(m[2], 10) - 1, c: colIndex(m[1]) } : null;
+  };
+  const [p0, p1] = a1.split(":");
+  const a = one(p0);
+  const b = p1 ? one(p1) : a;
+  if (!a || !b) return null;
+  return {
+    top: Math.min(a.r, b.r),
+    left: Math.min(a.c, b.c),
+    bottom: Math.max(a.r, b.r),
+    right: Math.max(a.c, b.c),
+  };
+}
+
+function unionRect(a: Rect, b: Rect): Rect {
+  return {
+    top: Math.min(a.top, b.top),
+    left: Math.min(a.left, b.left),
+    bottom: Math.max(a.bottom, b.bottom),
+    right: Math.max(a.right, b.right),
+  };
+}
+
+// Overlay the cells of a freshly-read sub-rectangle `patch` (its top-left at
+// absolute (patchTop, patchLeft)) onto a copy of the loaded band `base` (top-left
+// at (baseTop, baseLeft)), returning a new `GridData`. Cells outside the band are
+// ignored. Only the cell layers move; per-line sizes are unchanged by a cell edit
+// (a size change reports a `null` region and takes the full-read path instead).
+function mergeGrid(
+  base: GridData,
+  baseTop: number,
+  baseLeft: number,
+  patch: GridData,
+  patchTop: number,
+  patchLeft: number,
+): GridData {
+  const overlay = <T,>(b: T[][], p: T[][]): T[][] => {
+    const out = b.map((row) => row.slice());
+    for (let i = 0; i < p.length; i++) {
+      const R = patchTop + i - baseTop;
+      if (R < 0 || R >= out.length) continue;
+      const prow = p[i];
+      for (let j = 0; j < prow.length; j++) {
+        const C = patchLeft + j - baseLeft;
+        if (C < 0 || C >= out[R].length) continue;
+        out[R][C] = prow[j];
+      }
+    }
+    return out;
+  };
+  return {
+    ...base,
+    values: overlay(base.values, patch.values),
+    inputs: overlay(base.inputs, patch.inputs),
+    styles: overlay(base.styles, patch.styles),
+  };
 }
 
 function cellStr(v: CellValue | undefined): string {
@@ -787,6 +861,13 @@ function Sheet({
   // (Lazy viewport hydration — dropping the full re-seed entirely — is Phase 3.)
   const reconciling = useRef(false);
   const pendingV = useRef(0);
+  // The union of changed regions across patches not yet reconciled. `full` means a
+  // structural/non-cell change (or a resync) landed, so the viewport is re-read
+  // whole; otherwise `sheets` maps a sheet index to the bounding rect of its edits.
+  const pendingRegion = useRef<{ full: boolean; sheets: Map<number, Rect> }>({
+    full: false,
+    sheets: new Map(),
+  });
   const reseedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const scheduleReseed = useCallback(() => {
     if (reseedTimer.current !== undefined) clearTimeout(reseedTimer.current);
@@ -798,22 +879,74 @@ function Sheet({
       })();
     }, RESEED_DEBOUNCE_MS);
   }, [seedLocal, loadSizes]);
-  const reconcileRef = useRef<(v: number, force: boolean) => void>(() => {});
-  reconcileRef.current = (v, force) => {
+  const reconcileRef = useRef<(v: number, force: boolean, region: ChangedRegion | null) => void>(
+    () => {},
+  );
+  reconcileRef.current = (v, force, region) => {
     if (!force && v <= versionRef.current) return; // our own echo, or stale
     pendingV.current = Math.max(pendingV.current, v);
-    if (reconciling.current) return; // a reconcile is running; it will pick up pendingV
+    // Fold this patch's region into the pending union. A resync or a `null` region
+    // (structural / non-cell change) is absorbing — it forces a full re-read.
+    const acc = pendingRegion.current;
+    if (force || !region) {
+      acc.full = true;
+      acc.sheets.clear();
+    } else if (!acc.full) {
+      for (const s of region.sheets) {
+        const rect = parseA1Range(s.range);
+        if (!rect) {
+          acc.full = true;
+          acc.sheets.clear();
+          break;
+        }
+        const prev = acc.sheets.get(s.sheet);
+        acc.sheets.set(s.sheet, prev ? unionRect(prev, rect) : rect);
+      }
+    }
+    if (reconciling.current) return; // a reconcile is running; it will pick up pendingV + region
     reconciling.current = true;
+    // Re-read just what moved: the whole viewport on a full patch, else only the
+    // changed rect on the viewed sheet (merged in), and nothing when the change is
+    // off-sheet or off-screen. Uses the base band's own `range` to place the
+    // overlay, so a scroll mid-flight can't misalign it.
+    const reloadViewport = async (pass: { full: boolean; sheets: Map<number, Rect> }) => {
+      if (pass.full) {
+        await load();
+        return;
+      }
+      const rect = pass.sheets.get(activeSheet);
+      if (!rect) return; // nothing on the sheet in view changed
+      const top = Math.max(rect.top, loadBand.top);
+      const bottom = Math.min(rect.bottom, loadBand.bottom);
+      const left = Math.max(rect.left, colBand.left);
+      const right = Math.min(rect.right, colBand.right);
+      if (top > bottom || left > right) return; // the change is outside the loaded band
+      const sub = `${colLabel(left)}${top + 1}:${colLabel(right)}${bottom + 1}`;
+      try {
+        const patch = await api.readGrid(workbook.id, activeSheet, sub);
+        setGrid((base) => {
+          if (!base) return base;
+          const origin = parseA1Range(base.range);
+          return origin ? mergeGrid(base, origin.top, origin.left, patch, top, left) : base;
+        });
+      } catch (e) {
+        onError(String(e));
+      }
+    };
     void (async () => {
       try {
         let done = -1;
         while (pendingV.current > done) {
           done = pendingV.current;
+          // Take and reset the accumulator for this pass; patches arriving during
+          // it fold into a fresh one and the loop picks them up on the next turn.
+          const pass = pendingRegion.current;
+          pendingRegion.current = { full: false, sheets: new Map() };
           applyVersion(done);
           localStale.current = true; // local engine no longer matches; re-seeded (debounced) below
           await loadCatalog();
-          await loadSheets(); // a peer may have added / removed / renamed a sheet
-          await load(); // the viewport (O(viewport), off the warm server session)
+          if (pass.full) await loadSheets(); // only a full patch can be structural
+          await reloadViewport(pass); // the viewport (narrowed to the changed region)
           await loadCell(selRef); // the ribbon's active-cell state
         }
       } finally {
@@ -830,13 +963,13 @@ function Sheet({
     const id = workbook.id;
     const stop = api.watchVersions(
       id,
-      (v) => reconcileRef.current(v, false),
+      (v, region) => reconcileRef.current(v, false, region),
       () => {
         // Fell behind the buffer: ask the server for the current version and
         // re-read from scratch regardless of what we last saw.
         api
           .openSession(id)
-          .then((s) => reconcileRef.current(s.version, true))
+          .then((s) => reconcileRef.current(s.version, true, null))
           .catch(() => {});
       },
     );
