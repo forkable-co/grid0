@@ -106,15 +106,20 @@ function runCommand(
   params: Record<string, unknown> = {},
   expectedVersion?: number,
 ): Promise<Schemas["CommandResult"]> {
+  // Dispatched against the server's warm per-(tenant, workbook) editing session
+  // (ADR 0005 Phase 1): reads are O(viewport) off an already-parsed engine and
+  // edits persist without re-parsing the whole workbook each request. The session
+  // auto-opens on the first call; a stale version is a 409 the caller re-reads.
+  // Same request/response shape as the stateless `…/commands` path.
   return client
-    .POST("/v1/workbooks/{id}/commands", {
+    .POST("/v1/workbooks/{id}/session/run", {
       params: { path: { id } },
       // `params` is free-form JSON (`object` in the contract); cast at this one boundary.
       body: {
         command,
         params,
         ...(expectedVersion !== undefined ? { expected_version: expectedVersion } : {}),
-      } as unknown as Schemas["RunReq"],
+      } as unknown as Schemas["SessionRunReq"],
     })
     .then(unwrap);
 }
@@ -171,6 +176,11 @@ export const api = {
   // virtualized grid's offset model.
   sizes: (id: string, sheet: number) =>
     runCommand(id, "workbook.sizes", { sheet }).then((r) => r.result as unknown as SizesData),
+
+  // Drop the server's warm editing session for this workbook (its last write is
+  // already persisted). Best-effort — the server also sweeps idle sessions.
+  closeSession: (id: string) =>
+    client.POST("/v1/workbooks/{id}/session/close", { params: { path: { id } } }).catch(() => {}),
 
   // Set one cell's input (text, number or =formula); returns the bumped version
   // and the history flags after the edit.
