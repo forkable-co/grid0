@@ -59,6 +59,21 @@ cd web && pnpm install && pnpm dev
 Then open the SPA (Vite prints the URL) or hit the API at `http://127.0.0.1:8099`.
 The OpenAPI contract is at `GET /v1/openapi.json` (also `cargo run -p grid0-server -- openapi`).
 
+## Deployment & scaling
+
+Live editing (ADR 0005/0006) makes the backend **stateful**: a warm engine session
+and an in-memory live-update channel are held **per `(tenant, workbook)` in one
+process**. So the backend must run **single-node** — one replica holds every warm
+session and broadcast channel, and both are correct by construction.
+
+Running more than one replica requires **workbook→node edge affinity**: the ingress
+must route all requests for a given `/v1/workbooks/{id}/…` to the same backend node
+(hash the workbook id). Without it, two clients editing one workbook can land on
+different nodes, diverge, and never see each other's live updates. The binary can't
+detect its own replica count, so set **`GRID0_MULTINODE=1`** to assert that affinity
+is configured — it only makes the startup log say so; it does not add routing. See
+`docs/adr/0006-workbook-node-affinity.md`.
+
 ## Develop
 
 ```sh
