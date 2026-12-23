@@ -710,6 +710,15 @@ function Sheet({
     load();
   }, [load]);
 
+  // Drop the server's warm editing session when leaving this workbook, so it is
+  // released promptly rather than waiting for the idle sweeper.
+  useEffect(() => {
+    const id = workbook.id;
+    return () => {
+      api.closeSession(id);
+    };
+  }, [workbook.id]);
+
   // The sheet's scroll geometry: from the local engine when live, else the server.
   // Reloaded on a version bump, so a resize or a row-extending edit updates the
   // virtual extent and offsets.
