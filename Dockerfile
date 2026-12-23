@@ -4,19 +4,29 @@
 # with the binary + the built SPA. The server serves the SPA from WEB_DIST at
 # runtime (it is not embedded).
 #
-# grid0 v0 is server-authoritative: the GridCraft engine runs in the server, so
-# the SPA is a plain Vite build with no Rust/wasm toolchain. When the client-side
-# wasm engine lands (a later slice), this gains a Rust+wasm web stage like word0's.
+# The SPA bundles grid0's client-side engine (crates/grid0-wasm compiled to wasm),
+# so the web stage needs the Rust+wasm toolchain for `pnpm build` (its build:wasm
+# step) and the whole repo in context — the wasm crate resolves against the root
+# workspace and gen:api:check reads ../openapi.json. Mirrors word0's web stage.
 
-# --- Stage 1: build the web SPA --------------------------------------------------
-FROM node:22-bookworm-slim AS web
-WORKDIR /src/web
+# --- Stage 1: build the web SPA (needs the Rust+wasm toolchain for build:wasm) ---
+FROM rust:1-bookworm AS web
+WORKDIR /src
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH
-RUN corepack enable && corepack prepare pnpm@10 --activate
-COPY web/package.json web/pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
-COPY web/ ./
-RUN pnpm build
+RUN rustup target add wasm32-unknown-unknown \
+ && cargo install wasm-bindgen-cli --version 0.2.127 --locked \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends curl git \
+ && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+ && apt-get install -y --no-install-recommends nodejs \
+ && rm -rf /var/lib/apt/lists/* \
+ && corepack enable && corepack prepare pnpm@10 --activate
+# Whole context: build:wasm compiles crates/grid0-wasm (resolved against the root
+# workspace) and gen:api:check reads ../openapi.json. .dockerignore keeps target/,
+# node_modules/, dist/ and web/src/wasm/ out.
+COPY . .
+WORKDIR /src/web
+RUN pnpm install --frozen-lockfile && pnpm build
 
 # --- Stage 2: build the server ---------------------------------------------------
 FROM rust:1-bookworm AS build
