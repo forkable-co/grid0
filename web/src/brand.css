@@ -2,9 +2,10 @@
  * sibling to word0: the shared Archivo / IBM Plex Sans / IBM Plex Mono type
  * system and the cool blue-grey chrome, but grid0's own signature — a
  * spreadsheet green in place of word0's azure. It overrides only the BRAND
- * group of the vendored @0/tokens contract (tokens.css), as that file intends,
- * so the substrate stays in sync with upstream. Imported after tokens.css and
- * before app.css. Dark is declared twice (OS-preference and explicit
+ * group of the @forkable-co/tokens contract, as that file intends, so the
+ * substrate stays in sync with upstream. Imported after
+ * @forkable-co/tokens/tokens.css and before @forkable-co/ui/ui.css and
+ * app.css. Dark is declared twice (OS-preference and explicit
  * data-theme), mirroring tokens.css — keep the two blocks identical.
  */
 
