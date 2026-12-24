@@ -14,8 +14,12 @@ import "@fontsource/ibm-plex-mono/600.css";
 import "@fontsource/archivo/700.css";
 import "@fontsource/archivo/800.css";
 import "@fontsource/archivo/900.css";
-import "./tokens.css";
+// Shared design kit, installed from npm (public, anonymous — no token/.npmrc):
+// the @forkable-co/tokens CSS contract, then our brand.css overriding only its
+// BRAND group, then the @forkable-co/ui component styles, then app.css last.
+import "@forkable-co/tokens/tokens.css";
 import "./brand.css";
+import "@forkable-co/ui/ui.css";
 import "./app.css";
 
 createRoot(document.getElementById("root")!).render(
