@@ -271,18 +271,11 @@ table.sheet th.selhdr { background: var(--accent-weak); color: var(--accent); }
 .formatbar { align-items: stretch; }
 .fb-rows { display: flex; flex-direction: column; gap: 0.2rem; justify-content: center; flex: 1; }
 .fb-row { display: flex; align-items: center; gap: 0.15rem; }
-.fb-select {
-  height: 26px;
-  padding: 0 0.25rem;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: 0.8rem;
-}
+/* The ribbon dropdowns are the kit Select (.ui-select); only their widths are
+ * app-specific — border, padding, typography and the popup come from the kit. */
+.fb-select { font-size: 0.8rem; }
 .fb-font { width: 120px; }
-.fb-size { width: 52px; }
+.fb-size { width: 64px; }
 .fb-numfmt { width: 128px; }
 .fb-btn {
   min-width: 26px;
