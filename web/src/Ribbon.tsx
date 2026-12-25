@@ -14,6 +14,7 @@
 // a would-be dialog into a working action.
 
 import { useEffect, useRef, useState } from "react";
+import { Select } from "@forkable-co/ui";
 import type { CellInfo, EngineCmd } from "./api";
 import { RIBBON } from "./ribbonLayout";
 import { Icon } from "./Icon";
@@ -197,22 +198,15 @@ export function Ribbon({
   // cell's current value shown.
   function sel(command: string, paramKey: string, options: (string | number)[], value: string, width: string, numeric = false) {
     return (
-      <select
+      <Select
         className={`fb-select ${width}`}
-        title={titleOf(command, paramKey)}
+        ariaLabel={titleOf(command, paramKey)}
+        placeholder={value || "—"}
         value={options.map(String).includes(value) ? value : ""}
         disabled={!enabledOf(command) || busy}
-        onChange={(e) => e.target.value && fire(command, { [paramKey]: numeric ? Number(e.target.value) : e.target.value })}
-      >
-        <option value="" disabled>
-          {value || "—"}
-        </option>
-        {options.map((o) => (
-          <option key={o} value={o}>
-            {o}
-          </option>
-        ))}
-      </select>
+        options={options.map((o) => ({ value: String(o), label: String(o) }))}
+        onChange={(v) => v && fire(command, { [paramKey]: numeric ? Number(v) : v })}
+      />
     );
   }
 
