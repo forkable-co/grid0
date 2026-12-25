@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
+import { Button, TextField } from "@forkable-co/ui";
 import {
   ApiError,
   api,
@@ -345,16 +346,16 @@ function Auth({ onAuthed }: { onAuthed: (id: Identity) => void }) {
         <p className="muted">{mode === "login" ? "Sign in" : "Create your organization"}</p>
         {mode === "signup" && (
           <>
-            <input placeholder="Organization name" value={orgName} onChange={(e) => setOrgName(e.target.value)} required />
-            <input placeholder="Your name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} required />
+            <TextField placeholder="Organization name" value={orgName} onChange={(e) => setOrgName(e.target.value)} required />
+            <TextField placeholder="Your name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} required />
           </>
         )}
-        <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-        <input type="password" placeholder="Password (min 8)" value={password} onChange={(e) => setPassword(e.target.value)} required />
+        <TextField type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+        <TextField type="password" placeholder="Password (min 8)" value={password} onChange={(e) => setPassword(e.target.value)} required />
         {error && <div className="error">{error}</div>}
-        <button disabled={busy} type="submit">
-          {busy ? "…" : mode === "login" ? "Sign in" : "Sign up"}
-        </button>
+        <Button variant="primary" type="submit" loading={busy}>
+          {mode === "login" ? "Sign in" : "Sign up"}
+        </Button>
         <button
           type="button"
           className="link"
