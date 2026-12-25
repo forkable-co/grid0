@@ -339,24 +339,6 @@ table.sheet th.selhdr { background: var(--accent-weak); color: var(--accent); }
   white-space: nowrap;
 }
 .ribbon-menu-item:hover { background: var(--surface-3); }
-.menu-sep { height: 1px; margin: 0.25rem 0.25rem; background: var(--border, var(--surface-3)); }
-.ribbon-menu.menu-right { left: auto; right: 0; }
-/* A full-viewport catcher so a click outside the open menu closes it. */
-.menu-backdrop { position: fixed; inset: 0; z-index: 40; }
-/* Header right-click menu (Insert/Delete row/column), placed at the cursor. */
-.header-menu {
-  position: fixed;
-  z-index: 50;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
-  padding: 4px;
-  min-width: 150px;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
 .download-btn { border: 1px solid var(--line); border-radius: 6px; padding: 0.25rem 0.6rem; background: var(--panel); color: var(--text); font: inherit; font-size: 0.85rem; cursor: pointer; }
 .download-btn:hover { background: var(--surface-3); }
 .ribbon-swatches {

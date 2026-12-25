@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
-import { Button, TextField } from "@forkable-co/ui";
+import { Button, ContextMenu, Menu, TextField } from "@forkable-co/ui";
 import {
   ApiError,
   api,
@@ -58,12 +58,6 @@ interface Resize {
 }
 
 // An open header context menu: its screen position and the line it acts on.
-interface HeaderMenu {
-  x: number;
-  y: number;
-  kind: "col" | "row";
-  index: number;
-}
 
 // Formats the workbook can export to (the round-trippable set). Saved client-side
 // via the WASM engine when it is live, else via the server's download endpoint.
@@ -571,8 +565,6 @@ function Sheet({
   // Which tab is being renamed inline, and the draft name.
   const [renaming, setRenaming] = useState<number | null>(null);
   const [renameValue, setRenameValue] = useState("");
-  // Whether the Save (export) menu is open.
-  const [exportOpen, setExportOpen] = useState(false);
   // The local file this workbook is bound to (opened from disk, or chosen in a
   // Save-As dialog), with the format to write it in — so Save writes straight back.
   const [fileHandle, setFileHandle] = useState<{ handle: FileSystemFileHandle; format: string } | null>(null);
@@ -610,9 +602,6 @@ function Sheet({
   const [resize, setResize] = useState<Resize | null>(null);
   const resizeRef = useRef<Resize | null>(null);
   resizeRef.current = resize;
-  // A right-click context menu on a column / row header: where to show it and
-  // which line it targets. Null when closed.
-  const [headerMenu, setHeaderMenu] = useState<HeaderMenu | null>(null);
 
   const selRef = `${colLabel(sel.c)}${sel.r + 1}`;
   // The grid data is loaded for the 2-D band rows [loadBand.top..bottom] ×
@@ -1247,7 +1236,6 @@ function Sheet({
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setExportOpen(false);
   }
 
   // Write already-serialised bytes to a local file via a same-tab <a download>.
@@ -1301,7 +1289,6 @@ function Sheet({
   // write straight back), else a Blob download; the server <a download> is the
   // last resort if bytes can't be produced at all.
   async function saveToFile(format: string) {
-    setExportOpen(false);
     const bytes = await exportBytes(format);
     if (!bytes) {
       download(format);
@@ -1335,7 +1322,6 @@ function Sheet({
   // Save (Ctrl/Cmd+S): write straight back to the bound file; with none bound yet,
   // fall through to Save As in the workbook's native format.
   async function saveCurrent() {
-    setExportOpen(false);
     if (!fileHandle) {
       await saveToFile(workbook.format);
       return;
@@ -1612,18 +1598,9 @@ function Sheet({
     }
   }
 
-  // Open the header context menu at the cursor, selecting the line it targets.
-  function openHeaderMenu(e: ReactMouseEvent, kind: "col" | "row", index: number) {
-    e.preventDefault();
-    if (kind === "col") selectColumn(index);
-    else selectRow(index);
-    setHeaderMenu({ x: e.clientX, y: e.clientY, kind, index });
-  }
-
   // Insert or delete a whole column / row, targeting the line explicitly via
   // cols/rows so it does not depend on the (un-synced) server-side selection.
   async function lineOp(op: "insert" | "delete", kind: "col" | "row", index: number) {
-    setHeaderMenu(null);
     const command =
       kind === "col"
         ? op === "insert"
@@ -1771,51 +1748,31 @@ function Sheet({
         {status && <span className="ribbon-status" title={status}>{status}</span>}
         <span className="spacer" />
         <div className="ribbon-item">
-          <button className="download-btn" onClick={() => setExportOpen((o) => !o)}>
-            Save ▾
-          </button>
-          {exportOpen && (
-            <>
-              <div className="menu-backdrop" onClick={() => setExportOpen(false)} />
-              <div className="ribbon-menu menu-right" role="menu">
-                {fileHandle && (
-                  <>
-                    <button
-                      role="menuitem"
-                      className="ribbon-menu-item"
-                      onClick={saveCurrent}
-                      title="Write back to the opened file (Ctrl+S)"
-                    >
-                      Save to {fileHandle.handle.name}
-                    </button>
-                    <div className="menu-sep" role="separator" />
-                  </>
-                )}
-                {EXPORT_FORMATS.map((f) => (
-                  <button
-                    key={f}
-                    role="menuitem"
-                    className="ribbon-menu-item"
-                    onClick={() => saveToFile(f)}
-                  >
-                    Save as .{f}
-                  </button>
-                ))}
-                <div className="menu-sep" role="separator" />
-                {/* PDF is export-only (it doesn't round-trip back into the engine),
-                    so it always goes through the server's renderer, never the
-                    client WASM save. */}
-                <button
-                  role="menuitem"
-                  className="ribbon-menu-item"
-                  onClick={() => download("pdf")}
-                  title="Render the whole workbook to a PDF (all sheets, charts included)"
-                >
-                  Export as .pdf
-                </button>
-              </div>
-            </>
-          )}
+          <Menu.Root>
+            <Menu.Trigger className="download-btn">Save ▾</Menu.Trigger>
+            <Menu.Content align="end">
+              {fileHandle && (
+                <>
+                  <Menu.Item onClick={saveCurrent} title="Write back to the opened file (Ctrl+S)">
+                    Save to {fileHandle.handle.name}
+                  </Menu.Item>
+                  <Menu.Separator />
+                </>
+              )}
+              {EXPORT_FORMATS.map((f) => (
+                <Menu.Item key={f} onClick={() => saveToFile(f)}>
+                  Save as .{f}
+                </Menu.Item>
+              ))}
+              <Menu.Separator />
+              {/* PDF is export-only (it doesn't round-trip back into the engine),
+                  so it always goes through the server's renderer, never the
+                  client WASM save. */}
+              <Menu.Item onClick={() => download("pdf")} title="Render the whole workbook to a PDF (all sheets, charts included)">
+                Export as .pdf
+              </Menu.Item>
+            </Menu.Content>
+          </Menu.Root>
         </div>
       </div>
       <div className="formulabar">
@@ -1874,22 +1831,35 @@ function Sheet({
               <th className="corner" />
               <th aria-hidden="true" className="hspacer" style={{ padding: 0, border: 0 }} />
               {visibleCols.map((c) => (
-                <th
-                  key={c}
-                  className={`colhdr${c >= c0 && c <= c1 ? " selhdr" : ""}`}
-                  title="Click to select column · right-click for Insert/Delete"
-                  onClick={() => selectColumn(c)}
-                  onContextMenu={(e) => openHeaderMenu(e, "col", c)}
-                >
-                  {colLabel(c)}
-                  <span
-                    className="col-resize"
-                    title="Drag to resize column"
-                    onMouseDown={(e) => startResize("col", c, e)}
-                    onClick={(e) => e.stopPropagation()}
-                    onDoubleClick={(e) => e.stopPropagation()}
+                <ContextMenu.Root key={c}>
+                  <ContextMenu.Trigger
+                    render={
+                      <th
+                        className={`colhdr${c >= c0 && c <= c1 ? " selhdr" : ""}`}
+                        title="Click to select column · right-click for Insert/Delete"
+                        onClick={() => selectColumn(c)}
+                        onContextMenu={() => selectColumn(c)}
+                      >
+                        {colLabel(c)}
+                        <span
+                          className="col-resize"
+                          title="Drag to resize column"
+                          onMouseDown={(e) => startResize("col", c, e)}
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                        />
+                      </th>
+                    }
                   />
-                </th>
+                  <ContextMenu.Content>
+                    <ContextMenu.Item onClick={() => lineOp("insert", "col", c)}>
+                      Insert column left
+                    </ContextMenu.Item>
+                    <ContextMenu.Item danger onClick={() => lineOp("delete", "col", c)}>
+                      Delete column {colLabel(c)}
+                    </ContextMenu.Item>
+                  </ContextMenu.Content>
+                </ContextMenu.Root>
               ))}
               <th aria-hidden="true" className="hspacer" style={{ padding: 0, border: 0 }} />
             </tr>
@@ -1902,20 +1872,34 @@ function Sheet({
             )}
             {visibleRows.map((r) => (
               <tr key={r} style={{ height: rowHeightAt(r) }}>
-                <th
-                  className={`rownum${r >= r0 && r <= r1 ? " selhdr" : ""}`}
-                  title="Click to select row · right-click for Insert/Delete"
-                  onClick={() => selectRow(r)}
-                  onContextMenu={(e) => openHeaderMenu(e, "row", r)}
-                >
-                  {r + 1}
-                  <span
-                    className="row-resize"
-                    title="Drag to resize row"
-                    onMouseDown={(e) => startResize("row", r, e)}
-                    onClick={(e) => e.stopPropagation()}
+                <ContextMenu.Root>
+                  <ContextMenu.Trigger
+                    render={
+                      <th
+                        className={`rownum${r >= r0 && r <= r1 ? " selhdr" : ""}`}
+                        title="Click to select row · right-click for Insert/Delete"
+                        onClick={() => selectRow(r)}
+                        onContextMenu={() => selectRow(r)}
+                      >
+                        {r + 1}
+                        <span
+                          className="row-resize"
+                          title="Drag to resize row"
+                          onMouseDown={(e) => startResize("row", r, e)}
+                          onClick={(e) => e.stopPropagation()}
+                        />
+                      </th>
+                    }
                   />
-                </th>
+                  <ContextMenu.Content>
+                    <ContextMenu.Item onClick={() => lineOp("insert", "row", r)}>
+                      Insert row above
+                    </ContextMenu.Item>
+                    <ContextMenu.Item danger onClick={() => lineOp("delete", "row", r)}>
+                      Delete row {r + 1}
+                    </ContextMenu.Item>
+                  </ContextMenu.Content>
+                </ContextMenu.Root>
                 <td aria-hidden="true" className="hspacer" style={{ padding: 0, border: 0 }} />
                 {visibleCols.map((c) => {
                   const isEditing = editing?.r === r && editing?.c === c;
@@ -1978,27 +1962,6 @@ function Sheet({
           </tbody>
         </table>
       </div>
-      {headerMenu && (
-        <>
-          <div className="menu-backdrop" onClick={() => setHeaderMenu(null)} onContextMenu={(e) => { e.preventDefault(); setHeaderMenu(null); }} />
-          <div className="header-menu" role="menu" style={{ left: headerMenu.x, top: headerMenu.y }}>
-            <button
-              role="menuitem"
-              className="ribbon-menu-item"
-              onClick={() => lineOp("insert", headerMenu.kind, headerMenu.index)}
-            >
-              Insert {headerMenu.kind === "col" ? "column left" : "row above"}
-            </button>
-            <button
-              role="menuitem"
-              className="ribbon-menu-item"
-              onClick={() => lineOp("delete", headerMenu.kind, headerMenu.index)}
-            >
-              Delete {headerMenu.kind === "col" ? `column ${colLabel(headerMenu.index)}` : `row ${headerMenu.index + 1}`}
-            </button>
-          </div>
-        </>
-      )}
       <div className="sheettabs" role="tablist">
         {sheets.map((s, i) =>
           renaming === i ? (
