@@ -177,6 +177,9 @@ table.sheet th.selhdr { background: var(--accent-weak); color: var(--accent); }
   gap: 2px;
   padding: 0 0.6rem;
   border-bottom: 1px solid var(--line);
+  /* Scroll the strip on a narrow window rather than let the tabs overlap the
+     cell-ref (matches word0's ribbon). */
+  overflow-x: auto;
 }
 /* The ribbon tab strip is the kit Tabs (variant "line"); the tabs, underline and
    active state come from the kit. */
