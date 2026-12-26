@@ -97,9 +97,9 @@ input {
 .sheettab:hover { background: #e7edf3; }
 .sheettab.active { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: inset 0 2px 0 var(--accent); }
 .sheettab-rename { border: 1px solid var(--accent); border-radius: 6px 6px 0 0; padding: 0.3rem 0.6rem; font: inherit; font-size: 0.85rem; width: 7rem; outline: none; }
-.sheettab-add { border: 1px solid var(--line); border-bottom: none; border-radius: 6px 6px 0 0; padding: 0.3rem 0.7rem; background: var(--surface-2); color: var(--muted); font: inherit; font-size: 1rem; line-height: 1; cursor: pointer; }
-.sheettab-add:hover:not(:disabled) { background: #e7edf3; color: var(--text); }
-.sheettab-add:disabled { opacity: 0.5; cursor: default; }
+/* The add-sheet "+" is the kit IconButton (.ui-iconbtn); box/hover/disabled come
+   from the kit. */
+.sheettab-add { margin-left: 0.25rem; }
 
 /* Fixed layout so the per-column widths in the <colgroup> (from the engine) are
    authoritative and drag-to-resize is exact; row heights come from each <tr>. */
@@ -231,43 +231,14 @@ table.sheet th.selhdr { background: var(--accent-weak); color: var(--accent); }
      unequal height, without padding a tab of uniform groups taller. */
   margin-top: auto;
 }
-.ribbon-btn {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.05rem;
-  border: 1px solid transparent;
-  background: transparent;
-  border-radius: var(--r-sm);
-  padding: 0.3rem 0.5rem;
-  font: inherit;
-  font-size: 0.78rem;
-  color: var(--ink);
-  cursor: pointer;
-  text-align: left;
-  line-height: 1.15;
-}
-.ribbon-btn:hover:not(:disabled) { background: var(--surface-3); }
-.ribbon-btn:disabled { opacity: 0.45; cursor: default; }
-.ribbon-btn.armed { border-color: var(--accent); background: var(--accent-weak); color: var(--accent-ink); }
-
 /* Vendored WordCraft SVG icons (currentColor). */
 .icon { display: inline-flex; width: 20px; height: 20px; }
 .icon svg { width: 100%; height: 100%; display: block; }
-/* Iconned ribbon buttons stack the icon over the label, like a real ribbon. */
-.ribbon-btn.has-icon {
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 0.15rem;
-  min-width: 56px;
-}
-.ribbon-btn.has-icon .rb-label { font-size: 0.7rem; }
-.ribbon-btn .rb-icon { }
-.ribbon-btn .rb-label { pointer-events: none; }
 
-/* Compact format-toolbar controls: small icon-only buttons in tight rows, native
-   dropdowns for font / size / number format. The Home tab is built from these. */
+/* Ribbon command buttons are the kit ToolbarButton / IconButton (.ui-tbtn /
+ * .ui-iconbtn): box, hover, pressed/armed, disabled, the big icon-over-label
+ * stack and the dropdown caret all come from the kit. Only the toolbar's own
+ * layout (rows, group stretch, dropdown widths) stays app-specific here. */
 .formatbar { align-items: stretch; }
 .fb-rows { display: flex; flex-direction: column; gap: 0.2rem; justify-content: center; flex: 1; }
 .fb-row { display: flex; align-items: center; gap: 0.15rem; }
@@ -277,37 +248,14 @@ table.sheet th.selhdr { background: var(--accent-weak); color: var(--accent); }
 .fb-font { width: 120px; }
 .fb-size { width: 64px; }
 .fb-numfmt { width: 128px; }
-.fb-btn {
-  min-width: 26px;
-  height: 26px;
-  padding: 0 0.35rem;
-  display: inline-grid;
-  place-items: center;
-  border: 1px solid transparent;
-  background: transparent;
-  border-radius: var(--r-sm);
-  color: var(--ink);
-  font: inherit;
-  font-size: 0.82rem;
-  cursor: pointer;
-}
-.fb-btn:hover:not(:disabled) { background: var(--surface-3); }
-.fb-btn:disabled { opacity: 0.4; cursor: default; }
-.fb-btn .icon { width: 18px; height: 18px; }
-/* Icon-less buttons fall back to a short text label; cap it so a long name
-   (e.g. "Send Backward") stays a compact chip rather than a wide button — the
-   full name is in the tooltip. */
-.fb-btn .fb-glyph {
-  font-size: 0.82rem;
-  line-height: 1;
+/* Icon-less compact buttons fall back to a short text glyph; cap it so a long
+   name stays a compact chip rather than a wide button (full name is the tooltip). */
+.fb-glyph {
   max-width: 7ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.fb-toggle.active { background: var(--accent-weak); border-color: var(--accent); color: var(--accent-ink); }
-.fb-menu-btn { gap: 0.05rem; }
-.rb-caret { pointer-events: none; font-size: 0.5rem; opacity: 0.6; margin-left: 1px; }
 
 /* Picker dropdowns (font, size, colour, number format, …) — word0 .ribbon-menu. */
 .ribbon-item { position: relative; display: inline-flex; }
@@ -348,15 +296,8 @@ table.sheet th.selhdr { background: var(--accent-weak); color: var(--accent); }
   min-width: 0;
   width: 148px;
 }
-.ribbon-swatch {
-  width: 18px;
-  height: 18px;
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  padding: 0;
-  cursor: pointer;
-}
-.ribbon-swatch:hover { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Swatches are the kit Swatch (.ui-swatch): size, border, hover and the
+   selection ring come from the kit. */
 .ribbon-input { flex-direction: row; gap: 4px; min-width: 200px; }
 .ribbon-input input { flex: 1; font-size: 0.8rem; padding: 0.25rem 0.4rem; }
 .ribbon-input button { font-size: 0.78rem; padding: 0.25rem 0.5rem; }

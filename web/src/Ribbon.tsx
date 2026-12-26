@@ -14,7 +14,7 @@
 // a would-be dialog into a working action.
 
 import { useEffect, useRef, useState } from "react";
-import { Select } from "@forkable-co/ui";
+import { Button, Select, Swatch, TextField, ToolbarButton } from "@forkable-co/ui";
 import type { CellInfo, EngineCmd } from "./api";
 import { RIBBON } from "./ribbonLayout";
 import { Icon } from "./Icon";
@@ -164,29 +164,30 @@ export function Ribbon({
     const picker = PICKERS[command];
     const armed = enabled && (opts.toggle ?? false) && activeState(command, cellInfo);
     const icon = iconForCommand(command);
-    const cls = opts.big
-      ? `ribbon-btn has-icon${armed ? " armed" : ""}`
-      : `fb-btn${armed ? " fb-toggle active" : ""}${picker ? " fb-menu-btn" : ""}`;
     return (
       <span className="ribbon-item" key={command}>
-        <button
-          className={cls}
-          disabled={!enabled || busy}
+        <ToolbarButton
+          className={opts.big ? "ribbon-btn" : "fb-btn"}
+          size={opts.big ? "md" : "sm"}
+          big={opts.big}
+          hideLabel={!opts.big}
+          icon={
+            icon ? (
+              <Icon name={icon} className={opts.big ? "rb-icon" : undefined} />
+            ) : (
+              <span className="fb-glyph">{opts.glyph ?? label}</span>
+            )
+          }
+          label={label}
           title={titleOf(command, label)}
-          aria-label={label}
-          aria-pressed={opts.toggle ? armed : undefined}
-          aria-haspopup={picker ? "menu" : undefined}
-          aria-expanded={picker ? openPicker === command : undefined}
+          pressed={opts.toggle ? armed : undefined}
+          hasMenu={!!picker}
+          menuOpen={openPicker === command}
+          disabled={!enabled || busy}
           onClick={() => (picker ? setOpenPicker(openPicker === command ? null : command) : fire(command))}
         >
-          {icon ? (
-            <Icon name={icon} className={opts.big ? "rb-icon" : undefined} />
-          ) : (
-            <span className="fb-glyph">{opts.glyph ?? label}</span>
-          )}
-          {opts.big && <span className="rb-label">{label}</span>}
-          {picker && <span className="rb-caret">▾</span>}
-        </button>
+          {opts.big ? label : null}
+        </ToolbarButton>
         {picker && openPicker === command && (
           <PickerMenu picker={picker} onPick={(value) => fire(command, { [picker.paramKey]: value })} />
         )}
@@ -346,13 +347,7 @@ function PickerMenu({
     return (
       <div className="ribbon-menu ribbon-swatches" role="menu">
         {SWATCHES.map((c) => (
-          <button
-            key={c}
-            className="ribbon-swatch"
-            style={{ background: c }}
-            title={c}
-            onClick={() => onPick(c)}
-          />
+          <Swatch key={c} className="ribbon-swatch" color={c} label={c} onClick={() => onPick(c)} />
         ))}
       </div>
     );
@@ -382,14 +377,14 @@ function PickerMenu({
         onPick(numeric ? Number(v) : v);
       }}
     >
-      <input
+      <TextField
         autoFocus
         type={numeric ? "number" : "text"}
         placeholder={picker.placeholder}
         value={text}
         onChange={(e) => setText(e.target.value)}
       />
-      <button type="submit">Apply</button>
+      <Button type="submit" size="sm">Apply</Button>
     </form>
   );
 }
