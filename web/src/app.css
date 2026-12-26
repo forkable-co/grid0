@@ -30,7 +30,6 @@ button {
   cursor: pointer;
 }
 button:hover { border-color: var(--accent); }
-button.link { border: none; background: none; color: var(--accent); padding: 0.2rem; }
 button[type="submit"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 
 input {
