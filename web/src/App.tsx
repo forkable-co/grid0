@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
-import { Button, ContextMenu, Menu, TextField } from "@forkable-co/ui";
+import { Button, ContextMenu, IconButton, Menu, TextField } from "@forkable-co/ui";
 import {
   ApiError,
   api,
@@ -350,16 +350,16 @@ function Auth({ onAuthed }: { onAuthed: (id: Identity) => void }) {
         <Button variant="primary" type="submit" loading={busy}>
           {mode === "login" ? "Sign in" : "Sign up"}
         </Button>
-        <button
+        <Button
+          variant="link"
           type="button"
-          className="link"
           onClick={() => {
             setMode(mode === "login" ? "signup" : "login");
             setError(null);
           }}
         >
           {mode === "login" ? "Need an organization? Sign up" : "Have an account? Sign in"}
-        </button>
+        </Button>
       </form>
     </div>
   );
@@ -465,11 +465,11 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
           style={{ display: "none" }}
           onChange={onImportFile}
         />
-        <button onClick={openFromDisk}>Open</button>
-        <button onClick={create}>New workbook</button>
-        <button className="link" onClick={logout}>
+        <Button variant="ghost" size="sm" onClick={openFromDisk}>Open</Button>
+        <Button variant="ghost" size="sm" onClick={create}>New workbook</Button>
+        <Button variant="link" onClick={logout}>
           Sign out
-        </button>
+        </Button>
       </header>
       <div className="body">
         <aside className="sidebar">
@@ -478,9 +478,9 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
           <ul>
             {workbooks.map((wb) => (
               <li key={wb.id} className={active?.id === wb.id ? "sel" : ""}>
-                <button className="link" onClick={() => setActive(wb)}>
+                <Button variant="link" onClick={() => setActive(wb)}>
                   {wb.title}
-                </button>
+                </Button>
                 <span className="muted small">
                   {wb.format} · {wb.sheet_count} sheet{wb.sheet_count === 1 ? "" : "s"}
                 </span>
@@ -1776,27 +1776,25 @@ function Sheet({
         </div>
       </div>
       <div className="formulabar">
-        <button
+        <IconButton
           className="histbtn"
+          icon={<span>↶</span>}
+          label="Undo"
           title="Undo (Ctrl+Z)"
-          aria-label="Undo"
           disabled={!canUndo || busy}
           onClick={() => history("undo")}
-        >
-          ↶
-        </button>
-        <button
+        />
+        <IconButton
           className="histbtn"
+          icon={<span>↷</span>}
+          label="Redo"
           title="Redo (Ctrl+Y)"
-          aria-label="Redo"
           disabled={!canRedo || busy}
           onClick={() => history("redo")}
-        >
-          ↷
-        </button>
+        />
         <span className="namebox" title="Selected cell">{selRef}</span>
         <span className="fxmark">fx</span>
-        <input
+        <TextField
           className="fx"
           value={fbValue}
           placeholder="value or =formula"
@@ -1996,15 +1994,13 @@ function Sheet({
             </button>
           ),
         )}
-        <button
+        <IconButton
           className="sheettab-add"
+          icon={<span>+</span>}
+          label="Add sheet"
           onClick={addSheet}
           disabled={busy}
-          title="Add sheet"
-          aria-label="Add sheet"
-        >
-          +
-        </button>
+        />
       </div>
     </div>
   );
