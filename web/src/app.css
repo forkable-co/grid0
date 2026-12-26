@@ -178,17 +178,8 @@ table.sheet th.selhdr { background: var(--accent-weak); color: var(--accent); }
   padding: 0 0.6rem;
   border-bottom: 1px solid var(--line);
 }
-.ribbon-tabs button {
-  border: none;
-  background: none;
-  border-radius: 0;
-  padding: 0.45rem 0.7rem;
-  font-size: 0.82rem;
-  color: var(--muted);
-  border-bottom: 2px solid transparent;
-}
-.ribbon-tabs button:hover { color: var(--ink); border-color: var(--line); }
-.ribbon-tabs button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+/* The ribbon tab strip is the kit Tabs (variant "line"); the tabs, underline and
+   active state come from the kit. */
 .ribbon-cellref {
   margin-left: auto;
   font-size: 0.78rem;
