@@ -14,7 +14,7 @@
 // a would-be dialog into a working action.
 
 import { useEffect, useRef, useState } from "react";
-import { Button, Select, Swatch, TextField, ToolbarButton } from "@forkable-co/ui";
+import { Button, Select, Swatch, Tabs, TextField, ToolbarButton } from "@forkable-co/ui";
 import type { CellInfo, EngineCmd } from "./api";
 import { RIBBON } from "./ribbonLayout";
 import { Icon } from "./Icon";
@@ -217,11 +217,13 @@ export function Ribbon({
   return (
     <div className="ribbon" ref={ribbonRef}>
       <div className="ribbon-tabs">
-        {RIBBON.map((t) => (
-          <button key={t.name} className={t.name === tab ? "on" : ""} onClick={() => setTab(t.name)}>
-            {t.name}
-          </button>
-        ))}
+        <Tabs
+          variant="line"
+          label="Ribbon tabs"
+          items={RIBBON.map((t) => ({ value: t.name, label: t.name }))}
+          value={tab}
+          onValueChange={setTab}
+        />
         <span className="ribbon-cellref" title="Selected cell">
           {activeCell}
         </span>
