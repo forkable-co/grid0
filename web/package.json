@@ -10,7 +10,8 @@
     "optimise:wasm": "bash scripts/optimise-wasm.sh",
     "gen:api": "openapi-typescript ../openapi.json -o src/api/schema.d.ts",
     "gen:api:check": "openapi-typescript ../openapi.json | diff - src/api/schema.d.ts",
-    "typecheck": "node scripts/i18n-build.mjs && tsc --noEmit",
+    "typecheck": "node scripts/i18n-build.mjs && node scripts/i18n-lint.mjs && tsc --noEmit",
+    "i18n:lint": "node scripts/i18n-lint.mjs",
     "i18n": "node scripts/i18n-build.mjs",
     "i18n:check": "node scripts/i18n-build.mjs --check",
     "preview": "vite preview"
