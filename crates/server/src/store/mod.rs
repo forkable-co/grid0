@@ -30,6 +30,10 @@ pub struct StoredWorkbook {
     pub bytes: Vec<u8>,
     /// Optimistic-concurrency version.
     pub version: i64,
+    /// The file0 document this was opened from (content-plane origin), or `None`
+    /// for a workbook created or imported directly in grid0. Lets the save path
+    /// write back to file0 — see `crate::file0`.
+    pub file0_id: Option<Uuid>,
 }
 
 /// New bytes to persist for a workbook, plus the metadata stored alongside them.
@@ -100,6 +104,9 @@ pub struct WorkbookSummary {
     /// Whether the workbook has undo / redo history available (for the buttons).
     pub can_undo: bool,
     pub can_redo: bool,
+    /// The file0 document this was opened from (content-plane origin), or `None`.
+    /// The SPA shows "Save to suite" only when it is set.
+    pub file0_id: Option<Uuid>,
 }
 
 /// A backing store for workbook bytes, addressed by tenant + workbook id. The

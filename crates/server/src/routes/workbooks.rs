@@ -39,6 +39,11 @@ pub struct WorkbookDto {
     /// Whether the workbook has an edit to undo / redo (drives the buttons).
     pub can_undo: bool,
     pub can_redo: bool,
+    /// Set when this workbook was opened from a file0 library document (its
+    /// content-plane origin). The SPA shows "Save to suite" only when present;
+    /// see `crate::file0::save`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file0_id: Option<Uuid>,
 }
 
 impl From<WorkbookSummary> for WorkbookDto {
@@ -53,6 +58,7 @@ impl From<WorkbookSummary> for WorkbookDto {
             version: s.version,
             can_undo: s.can_undo,
             can_redo: s.can_redo,
+            file0_id: s.file0_id,
         }
     }
 }
@@ -132,6 +138,8 @@ pub(crate) async fn insert_workbook(
         // A brand-new workbook has no edits yet.
         can_undo: false,
         can_redo: false,
+        // The caller (file0::open) links it to its content-plane origin afterwards.
+        file0_id: None,
     })
 }
 

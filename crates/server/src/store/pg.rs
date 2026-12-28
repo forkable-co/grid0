@@ -34,6 +34,7 @@ fn to_summary(r: &sqlx::postgres::PgRow) -> WorkbookSummary {
         version: r.get("version"),
         can_undo: r.get("can_undo"),
         can_redo: r.get("can_redo"),
+        file0_id: r.get("file0_id"),
     }
 }
 
@@ -42,7 +43,7 @@ fn to_summary(r: &sqlx::postgres::PgRow) -> WorkbookSummary {
 impl WorkbookStore for PgStore {
     async fn read(&self, tenant: Uuid, id: Uuid) -> Result<Option<StoredWorkbook>> {
         let mut tx = zero_tenant::begin_tenant(&self.pool, tenant).await?;
-        let row = sqlx::query("select title, format, bytes, version from workbooks where id = $1")
+        let row = sqlx::query("select title, format, bytes, version, file0_id from workbooks where id = $1")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
@@ -52,13 +53,14 @@ impl WorkbookStore for PgStore {
             format: r.get("format"),
             bytes: r.get("bytes"),
             version: r.get("version"),
+            file0_id: r.get("file0_id"),
         }))
     }
 
     async fn head(&self, tenant: Uuid, id: Uuid) -> Result<Option<WorkbookSummary>> {
         let mut tx = zero_tenant::begin_tenant(&self.pool, tenant).await?;
         let row = sqlx::query(
-            "select id, title, format, byte_len, sheet_count, created_at::text as created_at, version, \
+            "select id, title, format, byte_len, sheet_count, created_at::text as created_at, version, file0_id, \
              exists(select 1 from workbook_history h where h.workbook_id = workbooks.id and h.redo = false) as can_undo, \
              exists(select 1 from workbook_history h where h.workbook_id = workbooks.id and h.redo = true)  as can_redo \
              from workbooks where id = $1",
@@ -73,7 +75,7 @@ impl WorkbookStore for PgStore {
     async fn list(&self, tenant: Uuid) -> Result<Vec<WorkbookSummary>> {
         let mut tx = zero_tenant::begin_tenant(&self.pool, tenant).await?;
         let rows = sqlx::query(
-            "select id, title, format, byte_len, sheet_count, created_at::text as created_at, version, \
+            "select id, title, format, byte_len, sheet_count, created_at::text as created_at, version, file0_id, \
              exists(select 1 from workbook_history h where h.workbook_id = workbooks.id and h.redo = false) as can_undo, \
              exists(select 1 from workbook_history h where h.workbook_id = workbooks.id and h.redo = true)  as can_redo \
              from workbooks order by created_at desc",

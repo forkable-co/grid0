@@ -509,6 +509,13 @@ export interface components {
             /** @description Whether the workbook has an edit to undo / redo (drives the buttons). */
             can_undo: boolean;
             created_at: string;
+            /**
+             * Format: uuid
+             * @description Set when this workbook was opened from a file0 library document (its
+             *     content-plane origin). The SPA shows "Save to suite" only when present;
+             *     see `crate::file0::save`.
+             */
+            file0_id?: string | null;
             format: string;
             /** Format: uuid */
             id: string;
