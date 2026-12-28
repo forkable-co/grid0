@@ -19,6 +19,20 @@ import { Ribbon } from "./Ribbon";
 import { ClientEngine } from "./engine";
 import { t, tn } from "./i18n";
 
+// When grid0 runs inside the suite shell (the gateway renders it in an iframe), the
+// shell already provides the suite brand + account/sign-out; rendering our own
+// stacks a second header bar (the "janky double shell"). Detect embedding and hide
+// those duplicated bits, keeping grid0's own Open/New actions. Standalone grid0 (its
+// own login, no shell) shows everything.
+const EMBEDDED = (() => {
+  try {
+    return window.self !== window.top;
+  } catch {
+    // Cross-origin access to window.top throws — that only happens when embedded.
+    return true;
+  }
+})();
+
 // The grid virtualizes rows (ADR 0004): only the rows in (and just around) the
 // viewport are mounted, inside a spacer sized to the sheet's true extent from
 // `workbook.sizes`, so a tall sheet scrolls with a bounded number of DOM nodes.
@@ -458,8 +472,12 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
   return (
     <div className="app">
       <header className="topbar">
-        <span className="brand">{t("grid0")}</span>
-        <span className="muted small">{t("org")} {identity.tenant_id.slice(0, 8)}</span>
+        {!EMBEDDED && (
+          <>
+            <span className="brand">{t("grid0")}</span>
+            <span className="muted small">{t("org")} {identity.tenant_id.slice(0, 8)}</span>
+          </>
+        )}
         <span className="spacer" />
         <input
           ref={fileInput}
@@ -470,9 +488,11 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
         />
         <Button variant="ghost" size="sm" onClick={openFromDisk}>{t("Open")}</Button>
         <Button variant="ghost" size="sm" onClick={create}>{t("New workbook")}</Button>
-        <Button variant="link" onClick={logout}>
-          {t("Sign out")}
-        </Button>
+        {!EMBEDDED && (
+          <Button variant="link" onClick={logout}>
+            {t("Sign out")}
+          </Button>
+        )}
       </header>
       <div className="body">
         <aside className="sidebar">
