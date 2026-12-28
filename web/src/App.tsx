@@ -382,6 +382,75 @@ function Auth({ onAuthed }: { onAuthed: (id: Identity) => void }) {
   );
 }
 
+// A document in the shared suite library (file0), as grid0 lists it.
+type File0Doc = { id: string; title: string; created_at: string };
+
+// The suite library (file0), surfaced in grid0's sidebar so you can open a
+// spreadsheet that lives in the content plane — not just grid0's own. Opening
+// imports a copy into grid0 (the server reads file0's `original` rendition and
+// stores it as a new grid0 workbook), then grid0 opens it. Hidden when file0 is
+// unreachable or the session carries no suite token (the fetch returns empty).
+function File0Library({
+  onOpen,
+  onError,
+}: {
+  onOpen: (workbookId: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const [items, setItems] = useState<File0Doc[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    fetch("/v1/file0/documents", { credentials: "include" })
+      .then((r) => (r.ok ? (r.json() as Promise<File0Doc[]>) : []))
+      .then((d) => live && setItems(d))
+      .catch(() => live && setItems([]));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const open = async (docId: string) => {
+    setBusy(docId);
+    try {
+      const r = await fetch(`/v1/file0/documents/${docId}/open`, {
+        method: "POST",
+        credentials: "include",
+      });
+      if (!r.ok) {
+        onError(t("Couldn't open that document in grid0 — it may not be a spreadsheet."));
+        return;
+      }
+      const created = (await r.json()) as { id: string };
+      onOpen(created.id);
+    } catch {
+      onError(t("Couldn't open that document in grid0."));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (!items || items.length === 0) return null;
+  return (
+    <>
+      <h2 className="small muted">{t("Suite library (file0)")}</h2>
+      <ul>
+        {items.map((d) => (
+          <li key={d.id}>
+            <Button variant="link" onClick={() => void open(d.id)}>
+              {d.title}
+            </Button>
+            <span className="muted small">
+              {busy === d.id ? t("Opening…") : t("Open a copy in grid0")}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () => void }) {
   const [workbooks, setWorkbooks] = useState<Workbook[]>([]);
   const [active, setActive] = useState<Workbook | null>(null);
@@ -510,6 +579,19 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
               </li>
             ))}
           </ul>
+          <File0Library
+            onOpen={async (id) => {
+              try {
+                const list = await api.listWorkbooks();
+                setWorkbooks(list);
+                const wb = list.find((w) => w.id === id);
+                if (wb) setActive(wb);
+              } catch (e) {
+                setError(String(e));
+              }
+            }}
+            onError={setError}
+          />
         </aside>
         <main className="gridpane">
           {error && <div className="error">{error}</div>}

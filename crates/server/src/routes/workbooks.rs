@@ -94,7 +94,7 @@ async fn require_perm(st: &AppState, tenant: Uuid, user: Uuid, id: Uuid, perm: &
 /// trait has no `create` yet — it writes the row and the authz owner-tuple in one
 /// transaction, which a cloud store can't share; that moves with the first cloud
 /// store, see ADR 0001.)
-async fn insert_workbook(
+pub(crate) async fn insert_workbook(
     st: &AppState,
     tenant: Uuid,
     owner: Uuid,
