@@ -459,7 +459,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
     <div className="app">
       <header className="topbar">
         <span className="brand">{t("grid0")}</span>
-        <span className="muted small">org {identity.tenant_id.slice(0, 8)}</span>
+        <span className="muted small">{t("org")} {identity.tenant_id.slice(0, 8)}</span>
         <span className="spacer" />
         <input
           ref={fileInput}
