@@ -161,6 +161,28 @@ export const api = {
   getWorkbook: (id: string) =>
     client.GET("/v1/workbooks/{id}", { params: { path: { id } } }).then(unwrap),
 
+  // Write the workbook's current bytes back onto the file0 document it was opened
+  // from (edit in place over the content plane). Only valid for a workbook with a
+  // `file0_id`; file0 enforces `edit` on the target. A hand-built fetch, like the
+  // other `/v1/file0` content-plane calls (not in the typed OpenAPI surface).
+  saveToSuite: async (id: string): Promise<void> => {
+    const res = await fetch(`/v1/workbooks/${id}/save-to-suite`, {
+      method: "POST",
+      credentials: "include",
+    });
+    if (!res.ok) {
+      if (res.status === 401) onUnauthorized?.();
+      let msg = res.statusText;
+      try {
+        const j = await res.json();
+        msg = (j && (j.message || j.error)) || msg;
+      } catch {
+        /* non-JSON error body */
+      }
+      throw new ApiError(res.status, msg);
+    }
+  },
+
   // Run a command against a workbook; returns the (possibly bumped) version + result.
   runCommand,
 

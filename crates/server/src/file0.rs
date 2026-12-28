@@ -9,9 +9,13 @@
 //! own UI (`view` on the document). Same client shape pdf0 and word0 use; file0 owns
 //! the document and its renditions, grid0 is an editor over a copy it imports.
 //!
-//! "Open" imports a copy rather than editing in place: grid0's editing model is its
-//! own stored workbook (live sessions, undo/redo). Editing a file0 document in place
-//! is a follow-on once grid0's save path can target a file0 rendition.
+//! `open` imports a copy: grid0's editing model is its own stored workbook (live
+//! sessions, undo/redo), and the import carries the file0 document's id (`file0_id`)
+//! so the copy remembers its content-plane origin. `save` then edits that file0
+//! document **in place** — it writes grid0's current bytes back as a rendition onto
+//! the originating file0 document (as pdf0 writes a `pdf` rendition), with provenance.
+//! file0 still owns the document and enforces `edit`; grid0 is an editor over the
+//! content plane.
 
 use std::sync::Arc;
 
@@ -20,14 +24,19 @@ use axum::extract::{Path, State};
 use serde::{Deserialize, Serialize};
 use tower_sessions::Session;
 use uuid::Uuid;
+use zero_authz::ObjectRef;
 
 use crate::auth::require_user;
+use crate::authz;
 use crate::error::{AppError, Result};
 use crate::routes::AppState;
 use crate::routes::workbooks::insert_workbook;
 
 /// The source rendition grid0 reads from a file0 document (its uploaded bytes).
 const SOURCE: &str = "original";
+/// The capability recorded as the producer of a rendition grid0 writes back (its
+/// lineage in file0): an edit saved from grid0.
+const CAPABILITY: &str = "doc.edit";
 /// Session key holding the caller's raw Keycloak token, stashed at `/enter` so grid0
 /// can act on file0 as that user. (Shared name with the other suite clients.)
 pub const S_TOKEN: &str = "id0_token";
@@ -85,6 +94,58 @@ impl Client {
         check(resp.status())?;
         Ok(resp.bytes().await.map_err(net)?.to_vec())
     }
+
+    /// A document's renditions, used to find the `original`'s id for lineage.
+    async fn list_renditions(&self, token: &str, doc: Uuid) -> Result<Vec<RenditionInfo>> {
+        let resp = self
+            .http
+            .get(self.url(&format!("/v1/documents/{doc}/renditions")))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(net)?;
+        check(resp.status())?;
+        resp.json().await.map_err(net)
+    }
+
+    /// Create or replace a rendition on a file0 document, recording its lineage
+    /// (producer capability + the source rendition it derives from). Needs `edit`
+    /// on the document, enforced by file0.
+    async fn put_rendition(&self, token: &str, doc: Uuid, r: NewRendition<'_>) -> Result<()> {
+        let mut req = self
+            .http
+            .put(self.url(&format!("/v1/documents/{doc}/renditions/{}", r.format)))
+            .bearer_auth(token)
+            .header("x-produced-by", r.produced_by)
+            .header("x-content-type", r.content_type);
+        if let Some(src) = r.derived_from {
+            req = req.header("x-derived-from", src.to_string());
+        }
+        let resp = req.body(r.bytes).send().await.map_err(net)?;
+        check(resp.status())?;
+        Ok(())
+    }
+}
+
+/// One rendition, as file0's `/renditions` endpoint lists it (grid0 reads only the
+/// id, to record lineage, and the format, to find the source).
+#[derive(Deserialize)]
+struct RenditionInfo {
+    id: Uuid,
+    format: String,
+}
+
+/// A rendition to write back to file0: the bytes plus the metadata file0 records.
+struct NewRendition<'a> {
+    /// Rendition format key (the grid0 workbook's stored format, e.g. `xlsx`).
+    format: &'a str,
+    /// MIME type stored in the rendition's meta.
+    content_type: &'a str,
+    bytes: Vec<u8>,
+    /// Producer capability, for lineage.
+    produced_by: &'a str,
+    /// Source rendition this derives from, when known.
+    derived_from: Option<Uuid>,
 }
 
 /// The configured client plus the caller's token, or an error when file0 isn't
@@ -165,9 +226,104 @@ pub async fn open(
         sheet_count,
     )
     .await?;
+
+    // Record the content-plane origin so the save path can write edits back to this
+    // file0 document. (A follow-up update keeps `insert_workbook` shared with the
+    // create/import paths, which have no origin.)
+    let mut tx = zero_tenant::begin_tenant(&state.pool, user.tenant_id).await?;
+    sqlx::query("update workbooks set file0_id = $1 where id = $2")
+        .bind(id)
+        .bind(dto.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
     Ok(Json(OpenedWorkbook {
         id: dto.id,
         title,
+    }))
+}
+
+/// What `save` wrote back to the content plane.
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct SavedToSuite {
+    /// The file0 document the rendition was written onto.
+    pub file0_id: Uuid,
+    /// The rendition format written (the workbook's stored format, e.g. `xlsx`).
+    pub format: String,
+    /// Size of the bytes written, in bytes.
+    pub bytes: usize,
+}
+
+/// `POST /v1/workbooks/{id}/save-to-suite` — write grid0's current bytes for a
+/// workbook back onto the file0 document it was opened from, as a rendition of the
+/// workbook's stored format (`xlsx`, `csv`, …) — "edit in place" over the content
+/// plane, the same write-back pdf0 does for `pdf`.
+///
+/// The caller must be able to `view` the grid0 workbook (its own copy), and file0
+/// enforces `edit` on the originating document (a `403` surfaces unchanged). A
+/// workbook that was not opened from file0 (no `file0_id`) is a `400`; a grid0 that
+/// isn't configured as a file0 client is a `404`.
+pub async fn save(
+    State(state): State<AppState>,
+    session: Session,
+    Path(id): Path<Uuid>,
+) -> Result<Json<SavedToSuite>> {
+    let user = require_user(&session).await?;
+    let (client, token) = ctx(&state, &session).await?;
+
+    // The caller must be able to view their own grid0 workbook.
+    let mut tx = zero_tenant::begin_tenant(&state.pool, user.tenant_id).await?;
+    let engine = authz::engine_for(&state.authz, &mut tx, user.tenant_id).await?;
+    let can_view = engine.check(
+        user.tenant_id,
+        user.user_id,
+        authz::VIEW,
+        &ObjectRef::new(authz::WORKBOOK, id),
+    );
+    tx.commit().await?;
+    if !can_view {
+        return Err(AppError::NotFound);
+    }
+
+    let wb = state
+        .store
+        .read(user.tenant_id, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let file0_id = wb
+        .file0_id
+        .ok_or(AppError::BadRequest("workbook was not opened from the suite library"))?;
+
+    // Record lineage: the rendition derives from the file0 document's `original`
+    // (best-effort — provenance is optional at file0).
+    let derived_from = client
+        .list_renditions(&token, file0_id)
+        .await?
+        .into_iter()
+        .find(|r| r.format == SOURCE)
+        .map(|r| r.id);
+
+    let content_type = crate::format::content_type(&wb.format).to_string();
+    let n = wb.bytes.len();
+    client
+        .put_rendition(
+            &token,
+            file0_id,
+            NewRendition {
+                format: &wb.format,
+                content_type: &content_type,
+                bytes: wb.bytes,
+                produced_by: CAPABILITY,
+                derived_from,
+            },
+        )
+        .await?;
+
+    Ok(Json(SavedToSuite {
+        file0_id,
+        format: wb.format,
+        bytes: n,
     }))
 }
 

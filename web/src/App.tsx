@@ -455,6 +455,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
   const [workbooks, setWorkbooks] = useState<Workbook[]>([]);
   const [active, setActive] = useState<Workbook | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   // The local file a workbook was opened from (File System Access), so Save can
   // write straight back to it. Tracked per workbook id; null for others.
   const [openedHandle, setOpenedHandle] = useState<{ id: string; handle: FileSystemFileHandle } | null>(null);
@@ -483,6 +484,27 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
       setActive(wb);
     } catch (e) {
       setError(String(e));
+    }
+  }
+
+  // Write the open workbook's current bytes back onto the file0 document it was
+  // opened from (edit in place over the content plane). Only offered when the
+  // workbook has a `file0_id`; file0 enforces `edit` on the target.
+  async function saveToSuite() {
+    if (!active) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await api.saveToSuite(active.id);
+      setNotice(t("Saved to the suite library."));
+    } catch (e) {
+      setError(
+        e instanceof ApiError
+          ? e.status === 403
+            ? t("You don't have permission to edit that document in the suite library.")
+            : e.message
+          : t("Couldn't save to the suite library."),
+      );
     }
   }
 
@@ -557,6 +579,9 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
         />
         <Button variant="ghost" size="sm" onClick={openFromDisk}>{t("Open")}</Button>
         <Button variant="ghost" size="sm" onClick={create}>{t("New workbook")}</Button>
+        {active?.file0_id && (
+          <Button variant="ghost" size="sm" onClick={saveToSuite}>{t("Save to suite")}</Button>
+        )}
         {!EMBEDDED && (
           <Button variant="link" onClick={logout}>
             {t("Sign out")}
@@ -595,6 +620,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
         </aside>
         <main className="gridpane">
           {error && <div className="error">{error}</div>}
+          {notice && <div className="notice">{notice}</div>}
           {!active && <p className="muted center">{t("Select or create a workbook.")}</p>}
           {active && (
             <Sheet

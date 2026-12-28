@@ -160,6 +160,7 @@ pub fn router(
         .route("/enter", get(crate::id0::enter))
         .route("/v1/file0/documents", get(crate::file0::library))
         .route("/v1/file0/documents/{id}/open", post(crate::file0::open))
+        .route("/v1/workbooks/{id}/save-to-suite", post(crate::file0::save))
         .route("/v1/convert", post(convert::convert))
         .route("/v1/openapi.json", get(crate::openapi::openapi_json))
         .route("/v1/commands", get(commands::list_commands))
