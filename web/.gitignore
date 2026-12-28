@@ -1,5 +1,6 @@
 node_modules
 dist
+src/i18n/generated
 *.local
 
 # Generated wasm-bindgen output (build-wasm.sh)

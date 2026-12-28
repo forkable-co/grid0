@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { Ribbon } from "./Ribbon";
 import { ClientEngine } from "./engine";
+import { t, tn } from "./i18n";
 
 // The grid virtualizes rows (ADR 0004): only the rows in (and just around) the
 // viewport are mounted, inside a spacer sized to the sheet's true extent from
@@ -293,7 +294,7 @@ export function App() {
       .finally(() => setLoading(false));
   }, []);
 
-  if (loading) return <div className="center muted">Loading…</div>;
+  if (loading) return <div className="center muted">{t("Loading…")}</div>;
   if (!identity) return <Auth onAuthed={setIdentity} />;
   return <Workspace identity={identity} onLogout={() => setIdentity(null)} />;
 }
@@ -315,7 +316,7 @@ function Auth({ onAuthed }: { onAuthed: (id: Identity) => void }) {
       if (mode === "login") await api.login({ email, password });
       else await api.signup({ email, display_name: displayName, password, org_name: orgName });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Something went wrong");
+      setError(err instanceof ApiError ? err.message : t("Something went wrong"));
       setBusy(false);
       return;
     }
@@ -326,7 +327,9 @@ function Auth({ onAuthed }: { onAuthed: (id: Identity) => void }) {
       onAuthed(await api.me());
     } catch {
       setError(
-        "Signed in, but your browser didn't keep the session cookie. Enable cookies for this site (and leave private mode if the browser blocks them there), then try again.",
+        t(
+          "Signed in, but your browser didn't keep the session cookie. Enable cookies for this site (and leave private mode if the browser blocks them there), then try again.",
+        ),
       );
     } finally {
       setBusy(false);
@@ -336,19 +339,19 @@ function Auth({ onAuthed }: { onAuthed: (id: Identity) => void }) {
   return (
     <div className="center">
       <form className="card" onSubmit={submit}>
-        <h1 className="brand">grid0</h1>
-        <p className="muted">{mode === "login" ? "Sign in" : "Create your organization"}</p>
+        <h1 className="brand">{t("grid0")}</h1>
+        <p className="muted">{mode === "login" ? t("Sign in") : t("Create your organization")}</p>
         {mode === "signup" && (
           <>
-            <TextField placeholder="Organization name" value={orgName} onChange={(e) => setOrgName(e.target.value)} required />
-            <TextField placeholder="Your name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} required />
+            <TextField placeholder={t("Organization name")} value={orgName} onChange={(e) => setOrgName(e.target.value)} required />
+            <TextField placeholder={t("Your name")} value={displayName} onChange={(e) => setDisplayName(e.target.value)} required />
           </>
         )}
-        <TextField type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-        <TextField type="password" placeholder="Password (min 8)" value={password} onChange={(e) => setPassword(e.target.value)} required />
+        <TextField type="email" placeholder={t("Email")} value={email} onChange={(e) => setEmail(e.target.value)} required />
+        <TextField type="password" placeholder={t("Password (min 8)")} value={password} onChange={(e) => setPassword(e.target.value)} required />
         {error && <div className="error">{error}</div>}
         <Button variant="primary" type="submit" loading={busy}>
-          {mode === "login" ? "Sign in" : "Sign up"}
+          {mode === "login" ? t("Sign in") : t("Sign up")}
         </Button>
         <Button
           variant="link"
@@ -358,7 +361,7 @@ function Auth({ onAuthed }: { onAuthed: (id: Identity) => void }) {
             setError(null);
           }}
         >
-          {mode === "login" ? "Need an organization? Sign up" : "Have an account? Sign in"}
+          {mode === "login" ? t("Need an organization? Sign up") : t("Have an account? Sign in")}
         </Button>
       </form>
     </div>
@@ -428,7 +431,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
     let handle: FileSystemFileHandle;
     try {
       [handle] = await picker({
-        types: [{ description: "Spreadsheet", accept: { "application/octet-stream": IMPORT_EXTS } }],
+        types: [{ description: t("Spreadsheet"), accept: { "application/octet-stream": IMPORT_EXTS } }],
       });
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") return; // dismissed
@@ -455,7 +458,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
   return (
     <div className="app">
       <header className="topbar">
-        <span className="brand">grid0</span>
+        <span className="brand">{t("grid0")}</span>
         <span className="muted small">org {identity.tenant_id.slice(0, 8)}</span>
         <span className="spacer" />
         <input
@@ -465,16 +468,16 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
           style={{ display: "none" }}
           onChange={onImportFile}
         />
-        <Button variant="ghost" size="sm" onClick={openFromDisk}>Open</Button>
-        <Button variant="ghost" size="sm" onClick={create}>New workbook</Button>
+        <Button variant="ghost" size="sm" onClick={openFromDisk}>{t("Open")}</Button>
+        <Button variant="ghost" size="sm" onClick={create}>{t("New workbook")}</Button>
         <Button variant="link" onClick={logout}>
-          Sign out
+          {t("Sign out")}
         </Button>
       </header>
       <div className="body">
         <aside className="sidebar">
-          <h2 className="small muted">Workbooks</h2>
-          {workbooks.length === 0 && <p className="muted small">None yet.</p>}
+          <h2 className="small muted">{t("Workbooks")}</h2>
+          {workbooks.length === 0 && <p className="muted small">{t("None yet.")}</p>}
           <ul>
             {workbooks.map((wb) => (
               <li key={wb.id} className={active?.id === wb.id ? "sel" : ""}>
@@ -482,7 +485,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
                   {wb.title}
                 </Button>
                 <span className="muted small">
-                  {wb.format} · {wb.sheet_count} sheet{wb.sheet_count === 1 ? "" : "s"}
+                  {wb.format} · {tn("{n} sheet", "{n} sheets", wb.sheet_count, { n: wb.sheet_count })}
                 </span>
               </li>
             ))}
@@ -490,7 +493,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
         </aside>
         <main className="gridpane">
           {error && <div className="error">{error}</div>}
-          {!active && <p className="muted center">Select or create a workbook.</p>}
+          {!active && <p className="muted center">{t("Select or create a workbook.")}</p>}
           {active && (
             <Sheet
               key={active.id}
@@ -1587,9 +1590,9 @@ function Sheet({
           await load();
           await loadCell(selRef);
         }
-        setStatus(`${dir === "undo" ? "Undid" : "Redid"} ${res.label ?? ""}`.trim());
+        setStatus(`${dir === "undo" ? t("Undid") : t("Redid")} ${res.label ?? ""}`.trim());
       } else {
-        setStatus(dir === "undo" ? "Nothing to undo" : "Nothing to redo");
+        setStatus(dir === "undo" ? t("Nothing to undo") : t("Nothing to redo"));
       }
     } catch (e) {
       onError(e instanceof ApiError ? `${dir}: ${e.message}` : String(e));
@@ -1749,27 +1752,27 @@ function Sheet({
         <span className="spacer" />
         <div className="ribbon-item">
           <Menu.Root>
-            <Menu.Trigger className="download-btn">Save ▾</Menu.Trigger>
+            <Menu.Trigger className="download-btn">{t("Save ▾")}</Menu.Trigger>
             <Menu.Content align="end">
               {fileHandle && (
                 <>
-                  <Menu.Item onClick={saveCurrent} title="Write back to the opened file (Ctrl+S)">
-                    Save to {fileHandle.handle.name}
+                  <Menu.Item onClick={saveCurrent} title={t("Write back to the opened file (Ctrl+S)")}>
+                    {t("Save to {name}", { name: fileHandle.handle.name })}
                   </Menu.Item>
                   <Menu.Separator />
                 </>
               )}
               {EXPORT_FORMATS.map((f) => (
                 <Menu.Item key={f} onClick={() => saveToFile(f)}>
-                  Save as .{f}
+                  {t("Save as .{ext}", { ext: f })}
                 </Menu.Item>
               ))}
               <Menu.Separator />
               {/* PDF is export-only (it doesn't round-trip back into the engine),
                   so it always goes through the server's renderer, never the
                   client WASM save. */}
-              <Menu.Item onClick={() => download("pdf")} title="Render the whole workbook to a PDF (all sheets, charts included)">
-                Export as .pdf
+              <Menu.Item onClick={() => download("pdf")} title={t("Render the whole workbook to a PDF (all sheets, charts included)")}>
+                {t("Export as .pdf")}
               </Menu.Item>
             </Menu.Content>
           </Menu.Root>
@@ -1779,25 +1782,25 @@ function Sheet({
         <IconButton
           className="histbtn"
           icon={<span>↶</span>}
-          label="Undo"
-          title="Undo (Ctrl+Z)"
+          label={t("Undo")}
+          title={t("Undo (Ctrl+Z)")}
           disabled={!canUndo || busy}
           onClick={() => history("undo")}
         />
         <IconButton
           className="histbtn"
           icon={<span>↷</span>}
-          label="Redo"
-          title="Redo (Ctrl+Y)"
+          label={t("Redo")}
+          title={t("Redo (Ctrl+Y)")}
           disabled={!canRedo || busy}
           onClick={() => history("redo")}
         />
-        <span className="namebox" title="Selected cell">{selRef}</span>
-        <span className="fxmark">fx</span>
+        <span className="namebox" title={t("Selected cell")}>{selRef}</span>
+        <span className="fxmark">{t("fx")}</span>
         <TextField
           className="fx"
           value={fbValue}
-          placeholder="value or =formula"
+          placeholder={t("value or =formula")}
           onChange={(e) => setFbValue(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
@@ -1834,14 +1837,14 @@ function Sheet({
                     render={
                       <th
                         className={`colhdr${c >= c0 && c <= c1 ? " selhdr" : ""}`}
-                        title="Click to select column · right-click for Insert/Delete"
+                        title={t("Click to select column · right-click for Insert/Delete")}
                         onClick={() => selectColumn(c)}
                         onContextMenu={() => selectColumn(c)}
                       >
                         {colLabel(c)}
                         <span
                           className="col-resize"
-                          title="Drag to resize column"
+                          title={t("Drag to resize column")}
                           onMouseDown={(e) => startResize("col", c, e)}
                           onClick={(e) => e.stopPropagation()}
                           onDoubleClick={(e) => e.stopPropagation()}
@@ -1851,10 +1854,10 @@ function Sheet({
                   />
                   <ContextMenu.Content>
                     <ContextMenu.Item onClick={() => lineOp("insert", "col", c)}>
-                      Insert column left
+                      {t("Insert column left")}
                     </ContextMenu.Item>
                     <ContextMenu.Item danger onClick={() => lineOp("delete", "col", c)}>
-                      Delete column {colLabel(c)}
+                      {t("Delete column {col}", { col: colLabel(c) })}
                     </ContextMenu.Item>
                   </ContextMenu.Content>
                 </ContextMenu.Root>
@@ -1875,14 +1878,14 @@ function Sheet({
                     render={
                       <th
                         className={`rownum${r >= r0 && r <= r1 ? " selhdr" : ""}`}
-                        title="Click to select row · right-click for Insert/Delete"
+                        title={t("Click to select row · right-click for Insert/Delete")}
                         onClick={() => selectRow(r)}
                         onContextMenu={() => selectRow(r)}
                       >
                         {r + 1}
                         <span
                           className="row-resize"
-                          title="Drag to resize row"
+                          title={t("Drag to resize row")}
                           onMouseDown={(e) => startResize("row", r, e)}
                           onClick={(e) => e.stopPropagation()}
                         />
@@ -1891,10 +1894,10 @@ function Sheet({
                   />
                   <ContextMenu.Content>
                     <ContextMenu.Item onClick={() => lineOp("insert", "row", r)}>
-                      Insert row above
+                      {t("Insert row above")}
                     </ContextMenu.Item>
                     <ContextMenu.Item danger onClick={() => lineOp("delete", "row", r)}>
-                      Delete row {r + 1}
+                      {t("Delete row {n}", { n: r + 1 })}
                     </ContextMenu.Item>
                   </ContextMenu.Content>
                 </ContextMenu.Root>
@@ -1997,7 +2000,7 @@ function Sheet({
         <IconButton
           className="sheettab-add"
           icon={<span>+</span>}
-          label="Add sheet"
+          label={t("Add sheet")}
           onClick={addSheet}
           disabled={busy}
         />

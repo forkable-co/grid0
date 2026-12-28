@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@0/i18n':
+        specifier: github:forkable-co/0-ui#b1ada7e8869ecf52ce4093a76c2c4228245f2e47&path:packages/i18n
+        version: https://codeload.github.com/forkable-co/0-ui/tar.gz/b1ada7e8869ecf52ce4093a76c2c4228245f2e47#path:packages/i18n
       '@fontsource/archivo':
         specifier: ^5.3.1
         version: 5.3.1
@@ -53,6 +56,10 @@ importers:
         version: 5.4.21
 
 packages:
+
+  '@0/i18n@https://codeload.github.com/forkable-co/0-ui/tar.gz/b1ada7e8869ecf52ce4093a76c2c4228245f2e47#path:packages/i18n':
+    resolution: {path: packages/i18n, tarball: https://codeload.github.com/forkable-co/0-ui/tar.gz/b1ada7e8869ecf52ce4093a76c2c4228245f2e47}
+    version: 0.1.0
 
   '@babel/code-frame@7.29.20':
     resolution: {integrity: sha512-ftjFDL2cqMzvvK/x59SijatQjZM4E3T3bPdE7SyLerjEKvoVwQ6KZHGNqadPM75GWCIWNf6oH5HhF+0zP1bVIA==}
@@ -797,6 +804,8 @@ packages:
     engines: {node: '>=12'}
 
 snapshots:
+
+  '@0/i18n@https://codeload.github.com/forkable-co/0-ui/tar.gz/b1ada7e8869ecf52ce4093a76c2c4228245f2e47#path:packages/i18n': {}
 
   '@babel/code-frame@7.29.20':
     dependencies:
