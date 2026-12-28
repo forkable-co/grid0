@@ -19,6 +19,7 @@ import type { CellInfo, EngineCmd } from "./api";
 import { RIBBON } from "./ribbonLayout";
 import { Icon } from "./Icon";
 import { iconForCommand } from "./icons";
+import { t } from "./i18n";
 
 type Picker =
   | { kind: "options"; paramKey: string; options: { label: string; value: string | number }[] }
@@ -150,10 +151,14 @@ export function Ribbon({
 
   const enabledOf = (command: string) => catalogLoaded && (catalog[command]?.enabled ?? false);
   const titleOf = (command: string, label: string) => {
-    if (enabledOf(command)) return label;
+    if (enabledOf(command)) return t(label);
     const info = catalog[command];
-    const reason = !catalogLoaded ? "loading…" : info ? info.disabled_reason || "unavailable" : "not in this build";
-    return `${label} — ${reason}`;
+    const reason = !catalogLoaded
+      ? t("loading…")
+      : info
+        ? info.disabled_reason || t("unavailable")
+        : t("not in this build");
+    return `${t(label)} — ${reason}`;
   };
 
   // One ribbon button. Small (icon-only, label in the tooltip) by default — like a
@@ -175,10 +180,10 @@ export function Ribbon({
             icon ? (
               <Icon name={icon} className={opts.big ? "rb-icon" : undefined} />
             ) : (
-              <span className="fb-glyph">{opts.glyph ?? label}</span>
+              <span className="fb-glyph">{opts.glyph ?? t(label)}</span>
             )
           }
-          label={label}
+          label={t(label)}
           title={titleOf(command, label)}
           pressed={opts.toggle ? armed : undefined}
           hasMenu={!!picker}
@@ -219,12 +224,12 @@ export function Ribbon({
       <div className="ribbon-tabs">
         <Tabs
           variant="line"
-          label="Ribbon tabs"
-          items={RIBBON.map((t) => ({ value: t.name, label: t.name }))}
+          label={t("Ribbon tabs")}
+          items={RIBBON.map((tab) => ({ value: tab.name, label: t(tab.name) }))}
           value={tab}
           onValueChange={setTab}
         />
-        <span className="ribbon-cellref" title="Selected cell">
+        <span className="ribbon-cellref" title={t("Selected cell")}>
           {activeCell}
         </span>
       </div>
@@ -233,7 +238,7 @@ export function Ribbon({
         <div className="ribbon-groups formatbar">
           <div className="ribbon-group">
             {btn("edit.paste", "Paste", { big: true })}
-            <div className="ribbon-group-name">Clipboard</div>
+            <div className="ribbon-group-name">{t("Clipboard")}</div>
           </div>
           <div className="ribbon-group">
             <div className="fb-rows">
@@ -243,7 +248,7 @@ export function Ribbon({
                 {btn("edit.formatPainter", "Format Painter", {})}
               </div>
             </div>
-            <div className="ribbon-group-name">&nbsp;</div>
+            <div className="ribbon-group-name">{t("&nbsp;")}</div>
           </div>
           <div className="ribbon-group">
             <div className="fb-rows">
@@ -263,7 +268,7 @@ export function Ribbon({
                 {btn("home.fillColor", "Fill Color", {})}
               </div>
             </div>
-            <div className="ribbon-group-name">Font</div>
+            <div className="ribbon-group-name">{t("Font")}</div>
           </div>
           <div className="ribbon-group">
             <div className="fb-rows">
@@ -282,7 +287,7 @@ export function Ribbon({
                 {btn("home.mergeCenter", "Merge & Center", {})}
               </div>
             </div>
-            <div className="ribbon-group-name">Alignment</div>
+            <div className="ribbon-group-name">{t("Alignment")}</div>
           </div>
           <div className="ribbon-group">
             <div className="fb-rows">
@@ -295,7 +300,7 @@ export function Ribbon({
                 {btn("home.decreaseDecimal", "Decrease Decimal", { glyph: ".0←" })}
               </div>
             </div>
-            <div className="ribbon-group-name">Number</div>
+            <div className="ribbon-group-name">{t("Number")}</div>
           </div>
           <div className="ribbon-group">
             <div className="fb-rows">
@@ -305,7 +310,7 @@ export function Ribbon({
                 {btn("home.formatCells", "Format Cells", { glyph: "⚙" })}
               </div>
             </div>
-            <div className="ribbon-group-name">Cells</div>
+            <div className="ribbon-group-name">{t("Cells")}</div>
           </div>
           <div className="ribbon-group">
             <div className="fb-rows">
@@ -317,7 +322,7 @@ export function Ribbon({
                 {btn("edit.find", "Find", {})}
               </div>
             </div>
-            <div className="ribbon-group-name">Editing</div>
+            <div className="ribbon-group-name">{t("Editing")}</div>
           </div>
         </div>
       ) : (
@@ -327,7 +332,7 @@ export function Ribbon({
               <div className="ribbon-buttons">
                 {g.items.map((it) => btn(it.command, it.label, {}))}
               </div>
-              <div className="ribbon-group-name">{g.name}</div>
+              <div className="ribbon-group-name">{t(g.name)}</div>
             </div>
           ))}
         </div>
@@ -360,7 +365,7 @@ function PickerMenu({
       <div className="ribbon-menu" role="menu">
         {picker.options.map((o) => (
           <button key={String(o.value)} className="ribbon-menu-item" onClick={() => onPick(o.value)}>
-            {o.label}
+            {t(o.label)}
           </button>
         ))}
       </div>
@@ -382,11 +387,11 @@ function PickerMenu({
       <TextField
         autoFocus
         type={numeric ? "number" : "text"}
-        placeholder={picker.placeholder}
+        placeholder={t(picker.placeholder)}
         value={text}
         onChange={(e) => setText(e.target.value)}
       />
-      <Button type="submit" size="sm">Apply</Button>
+      <Button type="submit" size="sm">{t("Apply")}</Button>
     </form>
   );
 }
