@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
-import { Button, ContextMenu, IconButton, Menu, TextField } from "@forkable-co/ui";
+import {
+  Backstage,
+  BackstageCard,
+  BackstageCards,
+  BackstageDoc,
+  BackstageDocs,
+  BackstageSectionHead,
+  Button,
+  ContextMenu,
+  IconButton,
+  Menu,
+  TextField,
+} from "@forkable-co/ui";
 import {
   ApiError,
   api,
@@ -451,11 +463,21 @@ function File0Library({
   );
 }
 
+// Time-of-day greeting for the backstage start screen (matches word0).
+function greeting(): string {
+  const h = new Date().getHours();
+  return h < 12 ? t("Good morning") : h < 18 ? t("Good afternoon") : t("Good evening");
+}
+
 function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () => void }) {
   const [workbooks, setWorkbooks] = useState<Workbook[]>([]);
   const [active, setActive] = useState<Workbook | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // The shared Backstage (File-menu start screen). Open on demand, and whenever no
+  // workbook is active — so the start screen is the backstage, like word0.
+  const [menu, setMenu] = useState(false);
+  const [menuPane, setMenuPane] = useState<"home" | "new" | "open">("home");
   // The local file a workbook was opened from (File System Access), so Save can
   // write straight back to it. Tracked per workbook id; null for others.
   const [openedHandle, setOpenedHandle] = useState<{ id: string; handle: FileSystemFileHandle } | null>(null);
@@ -510,6 +532,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
       const wb = await api.createWorkbook(`Untitled ${n}`);
       refresh();
       setActive(wb);
+      setMenu(false);
     } catch (e) {
       setError(String(e));
     }
@@ -547,6 +570,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
       setOpenedHandle(null); // the <input> fallback gives no re-writable handle
       refresh();
       setActive(wb);
+      setMenu(false);
     } catch (err) {
       setError(err instanceof ApiError ? `Import failed: ${err.message}` : String(err));
     }
@@ -578,6 +602,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
       setOpenedHandle({ id: wb.id, handle });
       refresh();
       setActive(wb);
+      setMenu(false);
     } catch (err) {
       setError(err instanceof ApiError ? `Open failed: ${err.message}` : String(err));
     }
@@ -587,6 +612,33 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
     await api.logout();
     onLogout();
   }
+
+  const openWb = (wb: Workbook) => { setActive(wb); setMenu(false); };
+  const showMenu = menu || !active;
+  const openFromLibrary = async (id: string) => {
+    try {
+      const list = await api.listWorkbooks();
+      setWorkbooks(list);
+      const wb = list.find((w) => w.id === id);
+      if (wb) openWb(wb);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+  const recents = (
+    <BackstageDocs>
+      {workbooks.length === 0 && <li className="muted small">{t("None yet.")}</li>}
+      {workbooks.map((wb) => (
+        <BackstageDoc
+          key={wb.id}
+          title={wb.title}
+          meta={`${wb.format} · ${tn("{n} sheet", "{n} sheets", wb.sheet_count, { n: wb.sheet_count })}`}
+          active={active?.id === wb.id}
+          onClick={() => openWb(wb)}
+        />
+      ))}
+    </BackstageDocs>
+  );
 
   return (
     <div className="app">
@@ -605,8 +657,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
           style={{ display: "none" }}
           onChange={onImportFile}
         />
-        <Button variant="ghost" size="sm" onClick={openFromDisk}>{t("Open")}</Button>
-        <Button variant="ghost" size="sm" onClick={create}>{t("New workbook")}</Button>
+        <Button variant="ghost" size="sm" onClick={() => { setMenuPane("home"); setMenu(true); }}>{t("File")}</Button>
         {active?.file0_id && (
           <Button variant="ghost" size="sm" onClick={saveToSuite}>{t("Save to suite")}</Button>
         )}
@@ -616,50 +667,64 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
           </Button>
         )}
       </header>
-      <div className="body">
-        <aside className="sidebar">
-          <h2 className="small muted">{t("Workbooks")}</h2>
-          {workbooks.length === 0 && <p className="muted small">{t("None yet.")}</p>}
-          <ul>
-            {workbooks.map((wb) => (
-              <li key={wb.id} className={active?.id === wb.id ? "sel" : ""}>
-                <Button variant="link" onClick={() => setActive(wb)}>
-                  {wb.title}
-                </Button>
-                <span className="muted small">
-                  {wb.format} · {tn("{n} sheet", "{n} sheets", wb.sheet_count, { n: wb.sheet_count })}
-                </span>
-              </li>
-            ))}
-          </ul>
-          <File0Library
-            onOpen={async (id) => {
-              try {
-                const list = await api.listWorkbooks();
-                setWorkbooks(list);
-                const wb = list.find((w) => w.id === id);
-                if (wb) setActive(wb);
-              } catch (e) {
-                setError(String(e));
-              }
-            }}
-            onError={setError}
-          />
-        </aside>
+      {showMenu ? (
+        <Backstage
+          product={t("grid0")}
+          accent="#16a34a"
+          greeting={greeting()}
+          sections={[
+            { key: "home", label: t("Home") },
+            { key: "new", label: t("New") },
+            { key: "open", label: t("Open") },
+          ]}
+          active={menuPane}
+          onSelect={(k) => setMenuPane(k as "home" | "new" | "open")}
+          onBack={active ? () => setMenu(false) : undefined}
+          backLabel={t("Back to workbook")}
+        >
+          {error && <div className="error">{error}</div>}
+          {notice && <div className="notice">{notice}</div>}
+          {menuPane === "home" && (
+            <>
+              <BackstageSectionHead title={t("New")} />
+              <BackstageCards>
+                <BackstageCard label={t("Blank workbook")} onClick={create} />
+              </BackstageCards>
+              <BackstageSectionHead title={t("Recent")} />
+              {recents}
+            </>
+          )}
+          {menuPane === "new" && (
+            <>
+              <BackstageSectionHead title={t("New workbook")} />
+              <BackstageCards>
+                <BackstageCard label={t("Blank workbook")} onClick={create} />
+              </BackstageCards>
+            </>
+          )}
+          {menuPane === "open" && (
+            <>
+              <div className="ui-backstage-actions">
+                <Button variant="ghost" onClick={openFromDisk}>{t("Browse your computer…")}</Button>
+              </div>
+              <BackstageSectionHead title={t("Recent")} />
+              {recents}
+              <File0Library onOpen={openFromLibrary} onError={setError} />
+            </>
+          )}
+        </Backstage>
+      ) : (
         <main className="gridpane">
           {error && <div className="error">{error}</div>}
           {notice && <div className="notice">{notice}</div>}
-          {!active && <p className="muted center">{t("Select or create a workbook.")}</p>}
-          {active && (
-            <Sheet
-              key={active.id}
-              workbook={active}
-              onError={setError}
-              fileHandle={openedHandle?.id === active.id ? openedHandle.handle : null}
-            />
-          )}
+          <Sheet
+            key={active!.id}
+            workbook={active!}
+            onError={setError}
+            fileHandle={openedHandle?.id === active!.id ? openedHandle.handle : null}
+          />
         </main>
-      </div>
+      )}
     </div>
   );
 }
