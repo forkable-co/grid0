@@ -9,6 +9,7 @@ import {
   BackstageSectionHead,
   Button,
   ContextMenu,
+  CyclingGreeting,
   IconButton,
   Menu,
   TextField,
@@ -463,12 +464,6 @@ function File0Library({
   );
 }
 
-// Time-of-day greeting for the backstage start screen (matches word0).
-function greeting(): string {
-  const h = new Date().getHours();
-  return h < 12 ? t("Good morning") : h < 18 ? t("Good afternoon") : t("Good evening");
-}
-
 function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () => void }) {
   const [workbooks, setWorkbooks] = useState<Workbook[]>([]);
   const [active, setActive] = useState<Workbook | null>(null);
@@ -676,7 +671,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
         <Backstage
           product={t("grid0")}
           accent="#16a34a"
-          greeting={greeting()}
+          greeting={<CyclingGreeting />}
           sections={[
             { key: "home", label: t("Home") },
             { key: "new", label: t("New") },
