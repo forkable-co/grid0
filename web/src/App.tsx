@@ -642,6 +642,10 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
 
   return (
     <div className="app">
+      {/* Match word0/pdf0: the topbar belongs to the workbook view. With no
+          workbook open (or the File menu requested) the whole view is the
+          shared Backstage rail — no chrome strip above it. */}
+      {!showMenu && (
       <header className="topbar">
         {!EMBEDDED && (
           <>
@@ -667,6 +671,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
           </Button>
         )}
       </header>
+      )}
       {showMenu ? (
         <Backstage
           product={t("grid0")}
