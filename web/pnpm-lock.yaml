@@ -24,8 +24,8 @@ importers:
         specifier: ^0.3.1
         version: 0.3.1
       '@forkable-co/ui':
-        specifier: ^0.6.0
-        version: 0.6.0(@forkable-co/tokens@0.3.1)(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: ^0.9.0
+        version: 0.9.0(@forkable-co/tokens@0.3.1)(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       openapi-fetch:
         specifier: ^0.17.0
         version: 0.17.0
@@ -338,8 +338,8 @@ packages:
   '@forkable-co/tokens@0.3.1':
     resolution: {integrity: sha512-MDWwwc6n04p3aTwBu7flzagpoC+lB8c670O4QAPbCjxDCDfGktxKOLJcDM8NHxSp1uLY5v8arhGXwef2Yy9RKg==}
 
-  '@forkable-co/ui@0.6.0':
-    resolution: {integrity: sha512-dLHAV51ju8hznsr974EtTW7+RdG+e1zKQehWe6BoRAvEUnWwOP8dLofEYG2I2oCZxMTWrtCbSg2qmgcwyNIwag==}
+  '@forkable-co/ui@0.9.0':
+    resolution: {integrity: sha512-vxDGRy5NHIPpT53P3ee3E+xI75al++4fQJtmX1jmwGg6R476bdNogLTWYwT6Yy7oeUd8NVFQD4rKJwl2juYN3w==}
     peerDependencies:
       '@forkable-co/tokens': '>=0.3.0'
       react: '>=19'
@@ -655,6 +655,15 @@ packages:
 
   lru-cache@5.1.1:
     resolution: {integrity: sha512-KpNARQA3Iwv+jTA0utUVVbrh+Jlrr1Fv0e56GGzAFOXN7dk/FviaDW8LHmK52DlcH4WP2n6gI8vN1aesBFgo9w==}
+
+  lucide-react@1.96.0:
+    resolution: {integrity: sha512-ctA7nWIg+xWPGZZDZbvoQuwelmaE0jFLu4NDujKRCLvIH49gV7K/IC0ed+B45YeKo3Gxkd7cEnbups/9k07hhw==}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
 
   minimatch@5.1.9:
     resolution: {integrity: sha512-7o1wEA2RyMP7Iu7GNba9vc0RWWGACJOCZBJX2GJWip0ikV+wcOsgVuY9uE8CPiyQhkGFSlhuSkZPavN7u1c2Fw==}
@@ -1038,10 +1047,11 @@ snapshots:
 
   '@forkable-co/tokens@0.3.1': {}
 
-  '@forkable-co/ui@0.6.0(@forkable-co/tokens@0.3.1)(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@forkable-co/ui@0.9.0(@forkable-co/tokens@0.3.1)(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@base-ui/react': 1.10.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@forkable-co/tokens': 0.3.1
+      lucide-react: 1.96.0(@types/react@19.3.4)(react@19.3.1)
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
     transitivePeerDependencies:
@@ -1315,6 +1325,12 @@ snapshots:
   lru-cache@5.1.1:
     dependencies:
       yallist: 3.1.1
+
+  lucide-react@1.96.0(@types/react@19.3.4)(react@19.3.1):
+    dependencies:
+      react: 19.3.1
+    optionalDependencies:
+      '@types/react': 19.3.4
 
   minimatch@5.1.9:
     dependencies:
