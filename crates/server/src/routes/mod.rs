@@ -132,7 +132,9 @@ pub fn router(
     // with 200 so the app boots and routes client-side. index.html is read once at
     // startup; if the frontend isn't built it is absent and /app paths 404,
     // leaving the API unaffected.
-    let index_html = std::fs::read_to_string(format!("{web_dist}/index.html")).ok();
+    let index_html = std::fs::read_to_string(format!("{web_dist}/index.html"))
+        .ok()
+        .map(inject_suite_widget);
     let spa_fallback = move |uri: axum::http::Uri| {
         let html = index_html.clone();
         async move {
@@ -198,4 +200,36 @@ pub fn router(
         ))
         .layer(sessions)
         .with_state(state)
+}
+
+/// Inject the suite monitor-widget config into the served index.html, if configured.
+///
+/// When `TYPE0_WIDGET_URL` + `TYPE0_WIDGET_CHANNEL` are set, emit a
+/// `window.__TYPE0_WIDGET__` global that the shared kit's `autoMountSupportWidget`
+/// (@forkable-co/ui) reads to load type0's widget with telemetry — the suite's
+/// per-app monitoring. Unset ⇒ returned unchanged (no widget). Values are
+/// operator-set env, not user input.
+fn inject_suite_widget(html: String) -> String {
+    let (Ok(url), Ok(channel)) = (
+        std::env::var("TYPE0_WIDGET_URL"),
+        std::env::var("TYPE0_WIDGET_CHANNEL"),
+    ) else {
+        return html;
+    };
+    if url.is_empty() || channel.is_empty() {
+        return html;
+    }
+    let telemetry = std::env::var("TYPE0_WIDGET_TELEMETRY")
+        .map(|v| v != "false" && v != "0")
+        .unwrap_or(true);
+    let cfg = serde_json::json!({ "baseUrl": url, "channelToken": channel, "telemetry": telemetry });
+    let snippet = format!("<script>window.__TYPE0_WIDGET__={cfg};</script>");
+    match html.rfind("</head>") {
+        Some(i) => {
+            let mut s = html;
+            s.insert_str(i, &snippet);
+            s
+        }
+        None => format!("{snippet}{html}"),
+    }
 }
