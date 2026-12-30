@@ -125,6 +125,32 @@ impl Client {
         check(resp.status())?;
         Ok(())
     }
+
+    /// Acquire (or refresh) the advisory edit lock on a document's `format`
+    /// rendition, so grid0 holds it live while editing in place. A `409` (another
+    /// editor holds it) surfaces as `AppError::Conflict`. Needs `edit`.
+    async fn acquire_lock(&self, token: &str, doc: Uuid, format: &str) -> Result<()> {
+        let resp = self
+            .http
+            .post(self.url(&format!("/v1/documents/{doc}/locks/{format}")))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(net)?;
+        check(resp.status())
+    }
+
+    /// Release grid0's edit lock on `format` (idempotent on file0's side).
+    async fn release_lock(&self, token: &str, doc: Uuid, format: &str) -> Result<()> {
+        let resp = self
+            .http
+            .delete(self.url(&format!("/v1/documents/{doc}/locks/{format}")))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(net)?;
+        check(resp.status())
+    }
 }
 
 /// One rendition, as file0's `/renditions` endpoint lists it (grid0 reads only the
@@ -327,6 +353,58 @@ pub async fn save(
     }))
 }
 
+/// The file0 document a grid0 workbook was opened from, and the rendition format
+/// grid0 writes back (its stored format). `400` if it was not opened from file0.
+async fn file0_target(
+    state: &AppState,
+    user: &zero_auth::CurrentUser,
+    id: Uuid,
+) -> Result<(Uuid, String)> {
+    let wb = state
+        .store
+        .read(user.tenant_id, id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let file0_id = wb.file0_id.ok_or(AppError::BadRequest(
+        "workbook was not opened from the suite library",
+    ))?;
+    Ok((file0_id, wb.format))
+}
+
+/// `POST /v1/workbooks/{id}/lock` — acquire or refresh the edit lock on the file0
+/// document this workbook was opened from (on its stored-format rendition). Held
+/// for the editing session and heartbeated by the client, so a second editor is
+/// turned away with `409`. A workbook not opened from file0 is a `400`.
+#[utoipa::path(post, path = "/v1/workbooks/{id}/lock", tag = "content-plane",
+    responses((status = 204), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)))]
+pub async fn lock(
+    State(state): State<AppState>,
+    session: Session,
+    Path(id): Path<Uuid>,
+) -> Result<axum::http::StatusCode> {
+    let user = require_user(&session).await?;
+    let (client, token) = ctx(&state, &session).await?;
+    let (file0_id, format) = file0_target(&state, &user, id).await?;
+    client.acquire_lock(&token, file0_id, &format).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /v1/workbooks/{id}/lock` — release grid0's edit lock on close
+/// (idempotent: releasing a lock you do not hold still succeeds).
+#[utoipa::path(delete, path = "/v1/workbooks/{id}/lock", tag = "content-plane",
+    responses((status = 204), (status = 400), (status = 401), (status = 404)))]
+pub async fn unlock(
+    State(state): State<AppState>,
+    session: Session,
+    Path(id): Path<Uuid>,
+) -> Result<axum::http::StatusCode> {
+    let user = require_user(&session).await?;
+    let (client, token) = ctx(&state, &session).await?;
+    let (file0_id, format) = file0_target(&state, &user, id).await?;
+    client.release_lock(&token, file0_id, &format).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
 /// A network/transport failure talking to file0.
 fn net(e: reqwest::Error) -> AppError {
     AppError::Internal(anyhow::anyhow!("file0 request failed: {e}"))
@@ -342,6 +420,8 @@ fn check(status: reqwest::StatusCode) -> Result<()> {
         Err(AppError::Forbidden)
     } else if status == reqwest::StatusCode::NOT_FOUND {
         Err(AppError::NotFound)
+    } else if status == reqwest::StatusCode::CONFLICT {
+        Err(AppError::Conflict("the workbook is being edited by someone else"))
     } else {
         Err(AppError::Internal(anyhow::anyhow!(
             "file0 returned status {status}"

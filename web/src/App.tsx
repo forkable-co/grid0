@@ -554,6 +554,35 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
     }
   }
 
+  // While a file0-linked workbook is open, edit it in place: hold file0's edit lock
+  // for the session (so a second editor is turned away), autosave the current bytes
+  // back to the suite library periodically — not only on demand — and heartbeat the
+  // lease. Closing the workbook (or unmount) flushes a final save and releases.
+  const activeId = active?.id;
+  const activeFile0Id = active?.file0_id;
+  useEffect(() => {
+    if (!activeId || !activeFile0Id) return;
+    let alive = true;
+    void api.lockSuite(activeId).catch((e) => {
+      if (alive && e instanceof ApiError && e.status === 409) {
+        setError(
+          t(
+            "Someone else is editing this workbook in the suite library; your changes won't be saved back until they finish.",
+          ),
+        );
+      }
+    });
+    const heartbeat = window.setInterval(() => void api.lockSuite(activeId).catch(() => {}), 30000);
+    const autosave = window.setInterval(() => void api.saveToSuite(activeId).catch(() => {}), 15000);
+    return () => {
+      alive = false;
+      window.clearInterval(heartbeat);
+      window.clearInterval(autosave);
+      void api.saveToSuite(activeId).catch(() => {});
+      void api.unlockSuite(activeId).catch(() => {});
+    };
+  }, [activeId, activeFile0Id]);
+
   // Import a chosen spreadsheet file as a new workbook, then open it.
   async function onImportFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];

@@ -183,6 +183,28 @@ export const api = {
     }
   },
 
+  // Acquire/refresh the edit lock on the file0 document this workbook was opened
+  // from, so a second editor is turned away (409) while this session edits it in
+  // place. Heartbeated while open; released by `unlockSuite`.
+  lockSuite: async (id: string): Promise<void> => {
+    const res = await fetch(`/v1/workbooks/${id}/lock`, {
+      method: "POST",
+      credentials: "include",
+    });
+    if (!res.ok) {
+      if (res.status === 401) onUnauthorized?.();
+      throw new ApiError(res.status, res.statusText);
+    }
+  },
+
+  // Release the edit lock (idempotent, best-effort — the lease expires on its own).
+  unlockSuite: async (id: string): Promise<void> => {
+    await fetch(`/v1/workbooks/${id}/lock`, {
+      method: "DELETE",
+      credentials: "include",
+    }).catch(() => {});
+  },
+
   // Run a command against a workbook; returns the (possibly bumped) version + result.
   runCommand,
 
