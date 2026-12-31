@@ -30,7 +30,7 @@ import {
 } from "./api";
 import { Ribbon } from "./Ribbon";
 import { ClientEngine } from "./engine";
-import { t, tn } from "./i18n";
+import { t, tn, LocalePicker } from "./i18n";
 
 // When grid0 runs inside the suite shell (the gateway renders it in an iframe), the
 // shell already provides the suite brand + account/sign-out; rendering our own
@@ -675,6 +675,9 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
           <>
             <span className="brand">{t("grid0")}</span>
             <span className="muted small">{t("org")} {identity.tenant_id.slice(0, 8)}</span>
+            {/* Standalone only: in the suite shell the gateway owns the account
+                chrome and the language setting, so we don't repeat the picker. */}
+            <LocalePicker className="locale-picker" />
           </>
         )}
         <span className="spacer" />
