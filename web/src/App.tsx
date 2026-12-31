@@ -30,7 +30,7 @@ import {
 } from "./api";
 import { Ribbon } from "./Ribbon";
 import { ClientEngine } from "./engine";
-import { t, tn } from "./i18n";
+import { t, tn, LocalePicker } from "./i18n";
 
 // When grid0 runs inside the suite shell (the gateway renders it in an iframe), the
 // shell already provides the suite brand + account/sign-out; rendering our own
@@ -678,6 +678,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
           </>
         )}
         <span className="spacer" />
+        <LocalePicker className="locale-picker" />
         <input
           ref={fileInput}
           type="file"
