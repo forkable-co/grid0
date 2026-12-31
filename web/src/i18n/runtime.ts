@@ -11,16 +11,27 @@ import localesIndex from "./generated/locales.json";
 
 export type LocaleInfo = { locale: string; name: string };
 
-const ALL_LOCALES = localesIndex as LocaleInfo[];
-// Install-time locale selection: a turnkey deployment can restrict which languages
-// it offers. The server injects `window.__SUITE_LOCALES__` (from the SUITE_LOCALES
-// env) with the locale codes this install enables; unset ⇒ every embedded locale is
-// offered. English is always available (it is the key, not a catalog), so it is not
-// listed here.
+// Which locales this install offers, and where their catalogs come from.
+//
+// Two delivery modes, resolved here at module load:
+//  • Central serving (the suite default): the image bakes NO catalogs. A chart
+//    init-container (the 0-i18n catalog image) extracts the install's enabled
+//    locales into a volume; the server serves it at /app/i18n/* and injects
+//    `window.__SUITE_LOCALES_INDEX__` (the served locales.json). `loadLocale`
+//    then FETCHES each catalog lazily. Adding a locale is a chart flip, no rebuild.
+//  • Embedded (standalone/CDN builds): `scripts/i18n-build.mjs` bundled catalogs
+//    at build time; `localesIndex` lists them and they are code-split chunks.
+//
+// The index is the injected one when present (already the enabled set), else the
+// bundled one. `window.__SUITE_LOCALES__` (the SUITE_LOCALES allowlist) still
+// filters the embedded list for installs that restrict a bundled build. English
+// is always available (it is the key, not a catalog), so it is never listed here.
+const INJECTED_INDEX = (globalThis as { __SUITE_LOCALES_INDEX__?: LocaleInfo[] }).__SUITE_LOCALES_INDEX__;
+const INDEX: LocaleInfo[] = Array.isArray(INJECTED_INDEX) ? INJECTED_INDEX : (localesIndex as LocaleInfo[]);
 const ENABLED = (globalThis as { __SUITE_LOCALES__?: string[] }).__SUITE_LOCALES__;
 export const LOCALES: LocaleInfo[] = Array.isArray(ENABLED)
-  ? ALL_LOCALES.filter((l) => ENABLED.includes(l.locale))
-  : ALL_LOCALES;
+  ? INDEX.filter((l) => ENABLED.includes(l.locale))
+  : INDEX;
 
 /** A generated chunk: the embedded (locale, commonTsv, appTsv) tuples for one locale (+ its base). */
 type Chunk = { embedded: [string, string, string][] };
@@ -45,15 +56,25 @@ export async function loadLocale(locale: string): Promise<void> {
     i18n = new I18n([], "en");
     return;
   }
-  const loader = loaders[`./generated/catalogs/${locale}.json`];
-  if (!loader) {
+  // Embedded build: the chunk is a code-split bundle import. Central-serving
+  // build: no bundled chunk — fetch it from the server's /app/i18n volume
+  // (BASE_URL is the SPA base, e.g. /app/). Either failure → fall back to English.
+  try {
+    const loader = loaders[`./generated/catalogs/${locale}.json`];
+    let chunk: Chunk;
+    if (loader) {
+      chunk = (await loader()).default;
+    } else {
+      const res = await fetch(`${import.meta.env.BASE_URL}i18n/${locale}.json`);
+      if (!res.ok) throw new Error(`i18n fetch ${locale}: ${res.status}`);
+      chunk = (await res.json()) as Chunk;
+    }
+    i18n = new I18n(chunk.embedded, locale);
+    active = locale;
+  } catch {
     active = "en";
     i18n = new I18n([], "en");
-    return;
   }
-  const chunk = (await loader()).default;
-  i18n = new I18n(chunk.embedded, locale);
-  active = locale;
 }
 
 type Vars = Record<string, string | number>;
