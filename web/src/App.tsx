@@ -675,10 +675,12 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
           <>
             <span className="brand">{t("grid0")}</span>
             <span className="muted small">{t("org")} {identity.tenant_id.slice(0, 8)}</span>
+            {/* Standalone only: in the suite shell the gateway owns the account
+                chrome and the language setting, so we don't repeat the picker. */}
+            <LocalePicker className="locale-picker" />
           </>
         )}
         <span className="spacer" />
-        <LocalePicker className="locale-picker" />
         <input
           ref={fileInput}
           type="file"
