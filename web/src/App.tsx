@@ -85,6 +85,18 @@ interface Resize {
   size: number;
 }
 
+// The File System Access API (showOpen/SaveFilePicker) is blocked inside a
+// cross-origin iframe — e.g. grid0 running in the suite shell on its own subdomain —
+// where it throws a SecurityError. Detect that so Open/Save use the <input> / Blob
+// fallbacks instead of surfacing the error.
+function inCrossOriginFrame(): boolean {
+  try {
+    return window.self !== window.top && window.top!.location.origin !== window.location.origin;
+  } catch {
+    return true; // reading top.location.origin threw => cross-origin
+  }
+}
+
 // An open header context menu: its screen position and the line it acts on.
 
 // Formats the workbook can export to (the round-trippable set). Saved client-side
@@ -605,7 +617,7 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
   // (import only, no handle) where the API is absent (Firefox/Safari).
   async function openFromDisk() {
     const picker = (window as unknown as { showOpenFilePicker?: OpenFilePicker }).showOpenFilePicker;
-    if (!picker) {
+    if (!picker || inCrossOriginFrame()) {
       fileInput.current?.click();
       return;
     }
@@ -616,6 +628,11 @@ function Workspace({ identity, onLogout }: { identity: Identity; onLogout: () =>
       });
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") return; // dismissed
+      // The API exists but is blocked here (e.g. an iframe) — fall back to <input>.
+      if (e instanceof DOMException && e.name === "SecurityError") {
+        fileInput.current?.click();
+        return;
+      }
       setError(String(e));
       return;
     }
@@ -1552,7 +1569,7 @@ function Sheet({
     }
     const name = `${workbook.title}.${format}`;
     const picker = (window as unknown as { showSaveFilePicker?: SaveFilePicker }).showSaveFilePicker;
-    if (!picker) {
+    if (!picker || inCrossOriginFrame()) {
       blobDownload(bytes, name, format);
       setStatus(`Saved ${name}`);
       return;
