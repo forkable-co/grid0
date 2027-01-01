@@ -195,7 +195,11 @@ table.sheet th.selhdr { background: var(--accent-weak); color: var(--accent); }
   align-items: stretch;
   gap: 0;
   padding: 0.35rem 0.3rem 0.15rem;
-  overflow-x: auto;
+  /* No overflow clip here. overflow-x:auto forces overflow-y to clip, which cropped
+     the ribbon picker pop-ups (e.g. the Fill Color swatches) at the ribbon's edge.
+     Groups are laid out to fit the full-width ribbon; portaling the pop-ups out of
+     the ribbon is the longer-term fix if horizontal scrolling is reinstated. */
+  overflow: visible;
   /* Height follows the content, so a tab of single-row groups (Formulas, Data, …)
      is short instead of padded out to the Home tab's two-row height. */
 }
